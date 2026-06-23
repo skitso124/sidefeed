@@ -75,7 +75,7 @@ function toClock(value: unknown): string {
 
 function AppContent() {
   const { profile, asUser } = useProfile()
-  const { groups, currentGroup, allUsers, createGroup, joinGroup, leaveGroup, switchGroup, generateInviteLink, inviteMemberToGroup } = useGroups()
+  const { groups, currentGroup, allUsers, createGroup, joinGroup, leaveGroup, switchGroup, generateInviteLink, inviteMemberToGroup, updateGroup } = useGroups()
   const { isFriend, friendIds } = useFriends()
   const { user, logout } = useAuth()
 
@@ -604,7 +604,7 @@ function AppContent() {
 
         {active === 'chat' && <ChatView messages={groupMessages} sideNotes={groupSideNotes} members={currentMembers} friendIds={friendIds} onSend={sendMessageHandler} onReplyToMessage={createSideNoteHandler} onOpenSideNote={openSideNote} onResolveSideNote={toggleResolve} onOpenMedia={(m, kind, id, caption) => openMediaViewer(m, kind, id, caption)} onUndoPublish={undoPublish} onUnsendMessage={unsendMessage} currentUser={asUser} highlightedMessageId={highlightedMessageId} onClearHighlightedMessage={() => setHighlightedMessageId(null)} />}
         {active === 'friends' && <FriendsView />}
-        {active === 'groups' && <GroupsView groups={groups} currentGroup={currentGroup} allUsers={allUsers} onSwitchGroup={(groupId) => { switchGroup(groupId); setActive('chat') }} onLeaveGroup={leaveGroup} onCreateGroup={createGroup} onCopyInviteLink={getInviteLink} onInviteFriend={inviteFriendToGroup} />}
+        {active === 'groups' && <GroupsView groups={groups} currentGroup={currentGroup} allUsers={allUsers} onSwitchGroup={(groupId) => { switchGroup(groupId); setActive('chat') }} onLeaveGroup={leaveGroup} onCreateGroup={createGroup} onCopyInviteLink={getInviteLink} onInviteFriend={inviteFriendToGroup} onUpdateGroup={updateGroup} currentUserId={String(asUser.id)} />}
         {active === 'feed' && <FeedView posts={groupPosts} onAddPost={addPostHandler} onLike={likePostHandler} onOpenMedia={(m, id, caption) => openMediaViewer(m, 'post', id, caption)} onCreateSideNote={(from) => createSideNoteHandler(from)} onTogglePin={(id) => togglePinPost(id)} onDelete={(id) => deletePostHandler(id)} />}
         {active === 'sidenotes' && <SideNotesView notes={groupSideNotes} activeNoteId={activeSideNoteId} onAdd={createSideNoteHandler} onComment={addCommentToSideNoteHandler} onToggleResolve={toggleResolve} onTogglePin={togglePin} onDelete={deleteSideNoteHandler} onOpenMedia={(m, id, caption) => openMediaViewer(m, 'sidenote', id, caption)} onOpenSourceMessage={openSourceChatMessage} />}
         {active === 'members' && <MembersView members={currentMembers} privacy="Invite-only private group" />}

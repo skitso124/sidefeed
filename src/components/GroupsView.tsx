@@ -15,9 +15,11 @@ type Props = {
   onCreateGroup: (payload: { name: string; description: string; image?: string; inviteFriendIds?: string[] }) => Promise<any> | void
   onCopyInviteLink: (groupId: string) => Promise<string> | string
   onInviteFriend: (groupId: string, userId: string) => Promise<boolean> | boolean
+  onUpdateGroup: (groupId: string, patch: Partial<Group>) => Promise<void> | void
+  currentUserId: string
 }
 
-export default function GroupsView({ groups, currentGroup, allUsers, onSwitchGroup, onLeaveGroup, onCreateGroup, onCopyInviteLink, onInviteFriend }: Props) {
+export default function GroupsView({ groups, currentGroup, allUsers, onSwitchGroup, onLeaveGroup, onCreateGroup, onCopyInviteLink, onInviteFriend, onUpdateGroup, currentUserId }: Props) {
   const { friends } = useFriends()
   const [search, setSearch] = useState('')
   const [showCreateGroup, setShowCreateGroup] = useState(false)
@@ -25,6 +27,9 @@ export default function GroupsView({ groups, currentGroup, allUsers, onSwitchGro
   const [copiedGroupId, setCopiedGroupId] = useState<string | null>(null)
   const [inviteTarget, setInviteTarget] = useState<Record<string, string>>({})
   const [inviteMessage, setInviteMessage] = useState<Record<string, string>>({})
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null)
+  const [nameDraftByGroup, setNameDraftByGroup] = useState<Record<string, string>>({})
+  const [renameMessage, setRenameMessage] = useState<Record<string, string>>({})
 
   const filteredGroups = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -95,6 +100,11 @@ export default function GroupsView({ groups, currentGroup, allUsers, onSwitchGro
         {filteredGroups.map(group => {
           const active = currentGroup?.id === group.id
           const detailsOpen = !!expanded[group.id]
+          const isOwner = String(group.ownerId) === String(currentUserId)
+          const isAdmin = (group.adminIds || []).includes(String(currentUserId))
+          const canEditName = isOwner || isAdmin
+          const isEditingName = editingGroupId === group.id
+          const nameDraft = nameDraftByGroup[group.id] ?? group.name
 
           return (
             <article key={group.id} className={`rounded-2xl border p-4 ${active ? 'border-indigo-400 bg-indigo-500/10' : 'border-slate-800 bg-[#0e1620]'}`}>
@@ -104,13 +114,22 @@ export default function GroupsView({ groups, currentGroup, allUsers, onSwitchGro
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
-                    <h3 className="truncate text-lg font-semibold">{group.name}</h3>
+                    {!isEditingName && <h3 className="truncate text-lg font-semibold">{group.name}</h3>}
+                    {isEditingName && (
+                      <input
+                        value={nameDraft}
+                        onChange={e => setNameDraftByGroup(prev => ({ ...prev, [group.id]: e.target.value }))}
+                        className="w-full rounded-lg border border-slate-700 bg-[#0a1119] px-2 py-1 text-sm"
+                        placeholder="Group name"
+                      />
+                    )}
                     {active && <span className="rounded-full bg-indigo-500/20 px-2 py-0.5 text-xs text-indigo-200">Active</span>}
                   </div>
                   <div className="mt-1 flex items-center gap-1 text-sm text-slate-400">
                     <Users size={14} />
                     <span>{group.memberIds.length} members</span>
                   </div>
+                  {renameMessage[group.id] && <div className="mt-1 text-xs text-slate-400">{renameMessage[group.id]}</div>}
                   <p className="mt-2 text-sm text-slate-300 line-clamp-2">{group.description || 'No description yet.'}</p>
                 </div>
               </div>
@@ -128,6 +147,46 @@ export default function GroupsView({ groups, currentGroup, allUsers, onSwitchGro
                   {copiedGroupId === group.id ? <Check size={14} /> : <Copy size={14} />}
                   {copiedGroupId === group.id ? 'Copied' : 'Copy Invite'}
                 </button>
+                {canEditName && !isEditingName && (
+                  <button
+                    onClick={() => {
+                      setEditingGroupId(group.id)
+                      setNameDraftByGroup(prev => ({ ...prev, [group.id]: group.name }))
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-700 px-3 py-1.5 text-sm hover:bg-slate-600"
+                  >
+                    Edit Name
+                  </button>
+                )}
+                {canEditName && isEditingName && (
+                  <>
+                    <button
+                      onClick={async () => {
+                        const nextName = (nameDraftByGroup[group.id] || '').trim()
+                        if (!nextName) {
+                          setRenameMessage(prev => ({ ...prev, [group.id]: 'Group name cannot be empty.' }))
+                          return
+                        }
+                        await onUpdateGroup(group.id, { name: nextName })
+                        setRenameMessage(prev => ({ ...prev, [group.id]: 'Group name updated.' }))
+                        setEditingGroupId(null)
+                        window.setTimeout(() => setRenameMessage(prev => ({ ...prev, [group.id]: '' })), 1600)
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-sm hover:bg-emerald-600"
+                    >
+                      Save Name
+                    </button>
+                    <button
+                      onClick={() => {
+                        setEditingGroupId(null)
+                        setNameDraftByGroup(prev => ({ ...prev, [group.id]: group.name }))
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-700 px-3 py-1.5 text-sm hover:bg-slate-600"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                )}
                 <button onClick={() => onLeaveGroup(group.id)} className="inline-flex items-center gap-1 rounded-lg bg-red-900/40 px-3 py-1.5 text-sm text-red-200 hover:bg-red-900/60">
                   <LogOut size={14} />
                   Leave

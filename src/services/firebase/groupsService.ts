@@ -236,7 +236,17 @@ export async function joinGroupByInviteCode(inviteCode: string) {
 
 async function ensureDefaultGroupForUserInternal(uid: string) {
   const ownedGroups = await getGroupsOwnedByUser(uid)
-  if (ownedGroups.length > 0) return ownedGroups[0]
+  if (ownedGroups.length > 0) {
+    const oldestGroup = ownedGroups[0]
+    await setDoc(doc(groupMembersCol, memberDocId(oldestGroup.id, uid)), {
+      id: memberDocId(oldestGroup.id, uid),
+      groupId: oldestGroup.id,
+      userId: uid,
+      role: 'owner',
+      joinedAt: serverTimestamp()
+    }, { merge: true })
+    return oldestGroup
+  }
 
   return createGroup({
     name: DEFAULT_GROUP_NAME,
