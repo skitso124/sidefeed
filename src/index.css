@@ -1,0 +1,24 @@
+/* stylelint-disable-next-line at-rule-no-unknown */
+@tailwind base;
+/* stylelint-disable-next-line at-rule-no-unknown */
+@tailwind components;
+/* stylelint-disable-next-line at-rule-no-unknown */
+@tailwind utilities;
+
+:root{
+  --bg:#0b0d12;
+  --card:#0f1720;
+  --muted:#9aa4b2;
+  --accent:#7c3aed;
+}
+
+body{@apply bg-[color:var(--bg)] text-white font-sans}
+
+/* small helpers */
+.container-max{max-width:980px}
+
+.card{@apply bg-[#0f1720] border border-slate-800 rounded-2xl p-4}
+
+/* simple scrollbar for chat */
+.chat-list{scroll-behavior:smooth}
+

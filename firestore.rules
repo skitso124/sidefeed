@@ -1,0 +1,165 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isParticipant(participantIds) {
+      return isSignedIn() && request.auth.uid in participantIds;
+    }
+
+    function memberDocId(groupId, userId) {
+      return groupId + '_' + userId;
+    }
+
+    function isGroupMember(groupId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/groupMembers/$(memberDocId(groupId, request.auth.uid)));
+    }
+
+    function isGroupAdmin(groupId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/groupMembers/$(memberDocId(groupId, request.auth.uid))) &&
+        get(/databases/$(database)/documents/groupMembers/$(memberDocId(groupId, request.auth.uid))).data.role in ['owner', 'admin'];
+    }
+
+    match /users/{uid} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(uid);
+      allow delete: if false;
+    }
+
+    match /groups/{groupId} {
+      allow read: if isGroupMember(groupId);
+      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
+      allow update, delete: if isGroupAdmin(groupId);
+    }
+
+    match /groupMembers/{memberId} {
+      allow read: if isSignedIn() &&
+        (resource.data.userId == request.auth.uid || isGroupMember(resource.data.groupId));
+
+      allow create: if isSignedIn() &&
+        request.resource.data.groupId is string &&
+        request.resource.data.userId is string &&
+        request.resource.data.role in ['owner', 'admin', 'member'] &&
+        (
+          request.resource.data.userId == request.auth.uid ||
+          isGroupAdmin(request.resource.data.groupId)
+        );
+
+      allow update: if isSignedIn() && isGroupAdmin(resource.data.groupId);
+
+      allow delete: if isSignedIn() &&
+        (
+          resource.data.userId == request.auth.uid ||
+          isGroupAdmin(resource.data.groupId)
+        );
+    }
+
+    match /messages/{messageId} {
+      allow read: if isGroupMember(resource.data.groupId);
+
+      allow create: if isSignedIn() &&
+        request.resource.data.groupId is string &&
+        request.resource.data.senderId == request.auth.uid &&
+        isGroupMember(request.resource.data.groupId);
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() &&
+        (
+          resource.data.senderId == request.auth.uid ||
+          isGroupAdmin(resource.data.groupId)
+        );
+    }
+
+    match /posts/{postId} {
+      allow read: if isGroupMember(resource.data.groupId);
+
+      allow create: if isSignedIn() &&
+        request.resource.data.groupId is string &&
+        request.resource.data.authorId == request.auth.uid &&
+        isGroupMember(request.resource.data.groupId);
+
+      allow update: if isSignedIn() &&
+        (
+          resource.data.authorId == request.auth.uid ||
+          isGroupAdmin(resource.data.groupId)
+        );
+
+      allow delete: if isSignedIn() &&
+        (
+          resource.data.authorId == request.auth.uid ||
+          isGroupAdmin(resource.data.groupId)
+        );
+    }
+
+    match /postComments/{commentId} {
+      allow read: if isGroupMember(resource.data.groupId);
+
+      allow create: if isSignedIn() &&
+        request.resource.data.groupId is string &&
+        request.resource.data.authorId == request.auth.uid &&
+        isGroupMember(request.resource.data.groupId);
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() &&
+        (
+          resource.data.authorId == request.auth.uid ||
+          isGroupAdmin(resource.data.groupId)
+        );
+    }
+
+    match /sideNotes/{sideNoteId} {
+      allow read: if isGroupMember(resource.data.groupId);
+
+      allow create: if isSignedIn() &&
+        request.resource.data.groupId is string &&
+        request.resource.data.createdBy == request.auth.uid &&
+        isGroupMember(request.resource.data.groupId);
+
+      allow update, delete: if isSignedIn() &&
+        (
+          resource.data.createdBy == request.auth.uid ||
+          isGroupAdmin(resource.data.groupId)
+        );
+    }
+
+    match /friendRequests/{requestId} {
+      allow read: if isSignedIn() &&
+        (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+        request.resource.data.senderId == request.auth.uid &&
+        request.resource.data.receiverId is string &&
+        request.resource.data.senderId != request.resource.data.receiverId &&
+        request.resource.data.status == 'pending';
+
+      allow update: if isSignedIn() &&
+        resource.data.receiverId == request.auth.uid &&
+        request.resource.data.senderId == resource.data.senderId &&
+        request.resource.data.receiverId == resource.data.receiverId &&
+        (request.resource.data.status == 'accepted' || request.resource.data.status == 'rejected');
+
+      allow delete: if false;
+    }
+
+    match /friends/{friendId} {
+      allow read: if isParticipant(resource.data.userIds);
+
+      allow create: if isSignedIn() &&
+        isParticipant(request.resource.data.userIds) &&
+        request.resource.data.userIds.size() == 2;
+
+      allow delete: if isParticipant(resource.data.userIds);
+      allow update: if false;
+    }
+  }
+}
