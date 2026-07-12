@@ -137,6 +137,7 @@ export async function addPostComment(payload: {
     text: payload.text,
     createdAt: serverTimestamp()
   })
+
   return createdRef.id
 }
 

@@ -9,126 +9,217 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    function isParticipant(participantIds) {
-      return isSignedIn() && request.auth.uid in participantIds;
+    function groupPath(groupId) {
+      return /databases/$(database)/documents/groups/$(groupId);
     }
 
-    function memberDocId(groupId, userId) {
-      return groupId + '_' + userId;
+    function groupExists(groupId) {
+      return exists(groupPath(groupId));
     }
 
-    function isGroupMember(groupId) {
+    function groupData(groupId) {
+      return get(groupPath(groupId)).data;
+    }
+
+    function isGroupMemberById(groupId) {
       return isSignedIn() &&
-        exists(/databases/$(database)/documents/groupMembers/$(memberDocId(groupId, request.auth.uid)));
+        groupExists(groupId) &&
+        request.auth.uid in groupData(groupId).memberIds;
     }
 
-    function isGroupAdmin(groupId) {
-      return isSignedIn() &&
-        exists(/databases/$(database)/documents/groupMembers/$(memberDocId(groupId, request.auth.uid))) &&
-        get(/databases/$(database)/documents/groupMembers/$(memberDocId(groupId, request.auth.uid))).data.role in ['owner', 'admin'];
+    function isCurrentGroupMember() {
+      return isSignedIn() && request.auth.uid in resource.data.memberIds;
+    }
+
+    function isCurrentGroupAdmin() {
+      return isCurrentGroupMember() && request.auth.uid == resource.data.adminId;
+    }
+
+    function immutableGroupFieldsUnchanged() {
+      return request.resource.data.id == resource.data.id &&
+        request.resource.data.createdAt == resource.data.createdAt;
+    }
+
+    function membershipOnlyUpdate() {
+      return request.resource.data.diff(resource.data).changedKeys().hasOnly(['memberIds', 'updatedAt']);
+    }
+
+    function adminTransferOnlyUpdate() {
+      return request.resource.data.diff(resource.data).changedKeys().hasOnly(['adminId', 'ownerId', 'updatedAt']) &&
+        request.resource.data.memberIds == resource.data.memberIds;
+    }
+
+    function groupMetaOnlyUpdate() {
+      return request.resource.data.diff(resource.data).changedKeys().hasOnly([
+        'name',
+        'description',
+        'image',
+        'inviteCode',
+        'updatedAt'
+      ]);
+    }
+
+    function isMembershipAddUpdate() {
+      return membershipOnlyUpdate() &&
+        request.resource.data.adminId == resource.data.adminId &&
+        request.resource.data.ownerId == resource.data.ownerId &&
+        request.resource.data.memberIds.hasAll(resource.data.memberIds) &&
+        request.resource.data.memberIds.size() >= resource.data.memberIds.size();
+    }
+
+    function isSelfLeaveUpdate() {
+      return membershipOnlyUpdate() &&
+        request.resource.data.adminId == resource.data.adminId &&
+        request.resource.data.ownerId == resource.data.ownerId &&
+        resource.data.adminId != request.auth.uid &&
+        resource.data.memberIds.hasAll(request.resource.data.memberIds) &&
+        resource.data.memberIds.size() == request.resource.data.memberIds.size() + 1 &&
+        !(request.auth.uid in request.resource.data.memberIds);
+    }
+
+    function isAdminRemoveOthersUpdate() {
+      return membershipOnlyUpdate() &&
+        isCurrentGroupAdmin() &&
+        request.resource.data.adminId == resource.data.adminId &&
+        request.resource.data.ownerId == resource.data.ownerId &&
+        resource.data.memberIds.hasAll(request.resource.data.memberIds) &&
+        request.auth.uid in request.resource.data.memberIds;
+    }
+
+    function isAdminTransferUpdate() {
+      return adminTransferOnlyUpdate() &&
+        isCurrentGroupAdmin() &&
+        request.resource.data.adminId in resource.data.memberIds &&
+        request.resource.data.ownerId == request.resource.data.adminId;
     }
 
     match /users/{uid} {
       allow read: if isSignedIn();
       allow create, update: if isOwner(uid);
       allow delete: if false;
+
+      match /notifications/{notificationId} {
+        allow read: if isOwner(uid) && isGroupMemberById(resource.data.groupId);
+
+        allow create: if false;
+
+        // Recipients can only mark read state fields, not rewrite notification content.
+        allow update: if isOwner(uid) &&
+          isGroupMemberById(resource.data.groupId) &&
+          request.resource.data.diff(resource.data).changedKeys().hasOnly(['isRead', 'readAt', 'updatedAt']) &&
+          request.resource.data.recipientId == resource.data.recipientId &&
+          request.resource.data.actorId == resource.data.actorId &&
+          request.resource.data.groupId == resource.data.groupId &&
+          request.resource.data.type == resource.data.type;
+
+        allow delete: if false;
+      }
+
+      match /groupReadStates/{groupId} {
+        allow read, create, update: if isOwner(uid) && isGroupMemberById(groupId);
+        allow delete: if false;
+      }
+
+      match /notificationPrefs/{prefId} {
+        allow read, create, update: if isOwner(uid);
+        allow delete: if false;
+      }
     }
 
     match /groups/{groupId} {
-      allow read: if isGroupMember(groupId);
-      allow create: if isSignedIn() && request.resource.data.ownerId == request.auth.uid;
-      allow update, delete: if isGroupAdmin(groupId);
-    }
-
-    match /groupMembers/{memberId} {
-      allow read: if isSignedIn() &&
-        (resource.data.userId == request.auth.uid || isGroupMember(resource.data.groupId));
+      allow read: if isGroupMemberById(groupId);
 
       allow create: if isSignedIn() &&
-        request.resource.data.groupId is string &&
-        request.resource.data.userId is string &&
-        request.resource.data.role in ['owner', 'admin', 'member'] &&
+        request.resource.data.id == groupId &&
+        request.resource.data.adminId == request.auth.uid &&
+        request.resource.data.ownerId == request.auth.uid &&
+        request.auth.uid in request.resource.data.memberIds;
+
+      allow update: if isCurrentGroupMember() &&
+        immutableGroupFieldsUnchanged() &&
         (
-          request.resource.data.userId == request.auth.uid ||
-          isGroupAdmin(request.resource.data.groupId)
+          groupMetaOnlyUpdate() && isCurrentGroupAdmin() ||
+          isMembershipAddUpdate() ||
+          isSelfLeaveUpdate() ||
+          isAdminRemoveOthersUpdate() ||
+          isAdminTransferUpdate()
         );
 
-      allow update: if isSignedIn() && isGroupAdmin(resource.data.groupId);
+      allow delete: if isCurrentGroupAdmin();
+    }
 
-      allow delete: if isSignedIn() &&
-        (
-          resource.data.userId == request.auth.uid ||
-          isGroupAdmin(resource.data.groupId)
-        );
+    // Legacy collection retained for compatibility with older clients.
+    match /groupMembers/{memberId} {
+      allow read, write: if false;
     }
 
     match /messages/{messageId} {
-      allow read: if isGroupMember(resource.data.groupId);
+      allow read: if isGroupMemberById(resource.data.groupId);
 
       allow create: if isSignedIn() &&
         request.resource.data.groupId is string &&
         request.resource.data.senderId == request.auth.uid &&
-        isGroupMember(request.resource.data.groupId);
+        isGroupMemberById(request.resource.data.groupId);
 
       allow update: if false;
 
       allow delete: if isSignedIn() &&
         (
           resource.data.senderId == request.auth.uid ||
-          isGroupAdmin(resource.data.groupId)
+          (groupExists(resource.data.groupId) && request.auth.uid == groupData(resource.data.groupId).adminId)
         );
     }
 
     match /posts/{postId} {
-      allow read: if isGroupMember(resource.data.groupId);
+      allow read: if isGroupMemberById(resource.data.groupId);
 
       allow create: if isSignedIn() &&
         request.resource.data.groupId is string &&
         request.resource.data.authorId == request.auth.uid &&
-        isGroupMember(request.resource.data.groupId);
+        isGroupMemberById(request.resource.data.groupId);
 
       allow update: if isSignedIn() &&
         (
           resource.data.authorId == request.auth.uid ||
-          isGroupAdmin(resource.data.groupId)
+          (groupExists(resource.data.groupId) && request.auth.uid == groupData(resource.data.groupId).adminId)
         );
 
       allow delete: if isSignedIn() &&
         (
           resource.data.authorId == request.auth.uid ||
-          isGroupAdmin(resource.data.groupId)
+          (groupExists(resource.data.groupId) && request.auth.uid == groupData(resource.data.groupId).adminId)
         );
     }
 
     match /postComments/{commentId} {
-      allow read: if isGroupMember(resource.data.groupId);
+      allow read: if isGroupMemberById(resource.data.groupId);
 
       allow create: if isSignedIn() &&
         request.resource.data.groupId is string &&
         request.resource.data.authorId == request.auth.uid &&
-        isGroupMember(request.resource.data.groupId);
+        isGroupMemberById(request.resource.data.groupId);
 
       allow update: if false;
 
       allow delete: if isSignedIn() &&
         (
           resource.data.authorId == request.auth.uid ||
-          isGroupAdmin(resource.data.groupId)
+          (groupExists(resource.data.groupId) && request.auth.uid == groupData(resource.data.groupId).adminId)
         );
     }
 
     match /sideNotes/{sideNoteId} {
-      allow read: if isGroupMember(resource.data.groupId);
+      allow read: if isGroupMemberById(resource.data.groupId);
 
       allow create: if isSignedIn() &&
         request.resource.data.groupId is string &&
         request.resource.data.createdBy == request.auth.uid &&
-        isGroupMember(request.resource.data.groupId);
+        isGroupMemberById(request.resource.data.groupId);
 
       allow update, delete: if isSignedIn() &&
         (
           resource.data.createdBy == request.auth.uid ||
-          isGroupAdmin(resource.data.groupId)
+          (groupExists(resource.data.groupId) && request.auth.uid == groupData(resource.data.groupId).adminId)
         );
     }
 
@@ -152,13 +243,13 @@ service cloud.firestore {
     }
 
     match /friends/{friendId} {
-      allow read: if isParticipant(resource.data.userIds);
+      allow read: if isSignedIn() && request.auth.uid in resource.data.userIds;
 
       allow create: if isSignedIn() &&
-        isParticipant(request.resource.data.userIds) &&
+        request.auth.uid in request.resource.data.userIds &&
         request.resource.data.userIds.size() == 2;
 
-      allow delete: if isParticipant(resource.data.userIds);
+      allow delete: if isSignedIn() && request.auth.uid in resource.data.userIds;
       allow update: if false;
     }
   }

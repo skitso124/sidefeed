@@ -52,6 +52,7 @@ export type FeedPost = {
 export type SideNoteComment = {
   id: ID
   author: string
+  authorId?: string
   text: string
   time?: string
 }
@@ -81,6 +82,7 @@ export type Group = {
   description: string
   image?: string
   ownerId: string
+  adminId?: string
   memberIds: string[]
   adminIds?: string[]
   inviteCode?: string

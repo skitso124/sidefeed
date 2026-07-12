@@ -13,11 +13,17 @@ import GroupsView from './components/GroupsView'
 import FriendsView from './components/FriendsView'
 import type { ChatMessage, FeedPost, SideNote, ID } from './types'
 import PhotoModal from './components/PhotoModal'
+import NotificationBell from './components/NotificationBell'
+import UnreadBadge from './components/UnreadBadge'
 import { useGroups } from './context/GroupContext'
 import { useProfile } from './context/ProfileContext'
 import { useFriends } from './context/FriendsContext'
+import { useUnreadCounts } from './hooks/useUnreadCounts'
+import { useNotifications } from './hooks/useNotifications'
+import { useChatReadState, useSidefeedReadState, useSidenoteReadState } from './hooks/useReadState'
 import { Menu, LogOut } from 'lucide-react'
 import { ensureDefaultGroupForUser } from './services/firebase/groupsService'
+import type { AppNotification } from './services/firebase/notificationService'
 import {
   deleteMessage,
   listenToGroupMessages,
@@ -73,11 +79,37 @@ function toClock(value: unknown): string {
   return 'Just now'
 }
 
+function toFriendlyGroupError(error: unknown): string {
+  if (error instanceof Error) {
+    const message = error.message.toLowerCase()
+    if (message.includes('no longer exists')) return 'This group no longer exists.'
+    if (message.includes('no longer a member')) return 'You are no longer a member of this group.'
+    if (message.includes('administrator')) return error.message
+    if (message.includes('already')) return error.message
+    return error.message
+  }
+  return 'Something went wrong. Please try again.'
+}
+
 function AppContent() {
   const { profile, asUser } = useProfile()
-  const { groups, currentGroup, allUsers, createGroup, joinGroup, leaveGroup, switchGroup, generateInviteLink, inviteMemberToGroup, updateGroup } = useGroups()
+  const { groups, currentGroup, allUsers, createGroup, joinGroup, leaveGroup, switchGroup, generateInviteLink, inviteMemberToGroup, addPeopleToGroup, removeMember, transferAdmin, updateGroup } = useGroups()
   const { isFriend, friendIds } = useFriends()
   const { user, logout } = useAuth()
+  const { byGroupId, unreadByGroup, totals } = useUnreadCounts()
+  const {
+    notifications,
+    unreadCount,
+    loading: notificationsLoading,
+    loadingMore: notificationsLoadingMore,
+    hasMore: notificationsHasMore,
+    error: notificationsError,
+    prefs: notificationPrefs,
+    markOneAsRead,
+    markEverythingAsRead,
+    loadMore: loadMoreNotifications,
+    updatePreferences: updateNotificationPreferences
+  } = useNotifications()
 
   const [active, setActive] = useState<'groups' | 'friends' | 'chat' | 'feed' | 'sidenotes' | 'members' | 'settings'>(() => user ? loadFromStorage(STORAGE_KEYS.active(user.uid), 'chat') : 'chat')
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -94,6 +126,11 @@ function AppContent() {
   const [uiError, setUiError] = useState<string | null>(null)
   const previousDisplayNameRef = useRef(profile.displayName)
   const menuRef = useRef<HTMLDivElement | null>(null)
+  const seenNotificationIdsRef = useRef<Set<string>>(new Set())
+
+  const chatReadState = useChatReadState(currentGroup?.id || null)
+  const sidefeedReadState = useSidefeedReadState(currentGroup?.id || null)
+  const sidenoteReadState = useSidenoteReadState(currentGroup?.id || null)
 
   useEffect(() => {
     if (user) {
@@ -210,6 +247,49 @@ function AppContent() {
     previousDisplayNameRef.current = nextName
   }, [profile.displayName])
 
+  useEffect(() => {
+    if (!notificationPrefs.browserNotifications) return
+    if (typeof window === 'undefined' || !('Notification' in window)) return
+    if (Notification.permission !== 'granted') return
+
+    notifications.forEach(item => {
+      if (item.isRead) return
+      if (item.actorId === String(asUser.id)) return
+      if (seenNotificationIdsRef.current.has(item.id)) return
+
+      seenNotificationIdsRef.current.add(item.id)
+      const body = notificationPrefs.showMessagePreviews ? item.preview : 'New activity in your group.'
+      const browserNotification = new Notification(item.groupName || 'SideFeed', {
+        body,
+        tag: item.id
+      })
+
+      browserNotification.onclick = () => {
+        window.focus()
+        openNotificationTarget(item)
+      }
+
+      if (notificationPrefs.notificationSounds && document.visibilityState !== 'visible') {
+        try {
+          const context = new (window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext || AudioContext)()
+          const oscillator = context.createOscillator()
+          const gain = context.createGain()
+          oscillator.type = 'sine'
+          oscillator.frequency.value = 820
+          gain.gain.value = 0.0001
+          oscillator.connect(gain)
+          gain.connect(context.destination)
+          oscillator.start()
+          gain.gain.exponentialRampToValueAtTime(0.03, context.currentTime + 0.01)
+          gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.18)
+          oscillator.stop(context.currentTime + 0.2)
+        } catch {
+          // Ignore sound playback failures due to autoplay restrictions.
+        }
+      }
+    })
+  }, [notifications, notificationPrefs.browserNotifications, notificationPrefs.notificationSounds, notificationPrefs.showMessagePreviews, asUser.id])
+
   const groupMessages = useMemo(() => currentGroup ? messages.filter(m => m.groupId === currentGroup.id) : [], [messages, currentGroup])
 
   const groupPosts = useMemo(() => {
@@ -231,13 +311,38 @@ function AppContent() {
 
   const groupSideNotes = useMemo(() => currentGroup ? sideNotes.filter(n => n.groupId === currentGroup.id) : [], [sideNotes, currentGroup])
 
+  useEffect(() => {
+    if (!currentGroup) return
+    if (active !== 'chat') return
+    if (document.visibilityState !== 'visible') return
+
+    chatReadState.markAsRead().catch(() => undefined)
+  }, [active, currentGroup, groupMessages.length])
+
+  useEffect(() => {
+    if (!currentGroup) return
+    if (active !== 'feed') return
+    if (document.visibilityState !== 'visible') return
+
+    sidefeedReadState.markAsRead().catch(() => undefined)
+  }, [active, currentGroup, groupPosts.length, postComments.length])
+
+  useEffect(() => {
+    if (!currentGroup) return
+    if (active !== 'sidenotes') return
+    if (document.visibilityState !== 'visible') return
+
+    sidenoteReadState.markAsRead().catch(() => undefined)
+  }, [active, currentGroup, groupSideNotes.length])
+
   const currentMembers = useMemo(() => {
     if (!currentGroup) return []
+    const adminId = String(currentGroup.adminId || currentGroup.ownerId)
     return currentGroup.memberIds.map(memberId => {
       const member = allUsers.find(u => String(u.id) === String(memberId)) || { id: memberId, name: `User ${memberId}` }
       const groupRole: 'owner' | 'admin' | 'member' = String(memberId) === String(currentGroup.ownerId)
         ? 'owner'
-        : (currentGroup.adminIds || []).includes(String(memberId))
+        : String(memberId) === adminId
           ? 'admin'
           : 'member'
       return { ...member, groupRole }
@@ -421,6 +526,7 @@ function AppContent() {
       await addSideNoteComment(String(noteId), {
         id: Date.now(),
         author: profile.displayName,
+        authorId: String(profile.id),
         text: text.trim(),
         time: 'Just now'
       })
@@ -501,6 +607,61 @@ function AppContent() {
     { key: 'settings', label: 'Settings' }
   ]
 
+  const groupActivityById = useMemo(() => {
+    const map: Record<string, { unreadChatCount: number; latestChatPreview?: string; latestChatSenderName?: string; latestChatAt?: unknown }> = {}
+    Object.entries(byGroupId).forEach(([groupId, state]) => {
+      const unread = unreadByGroup[groupId]
+      map[groupId] = {
+        unreadChatCount: Number(unread?.chat || 0),
+        latestChatPreview: unread?.latestChatPreview || state.latestChatPreview,
+        latestChatSenderName: unread?.latestChatSenderName || state.latestChatSenderName,
+        latestChatAt: unread?.latestChatAt || state.latestChatAt
+      }
+    })
+    Object.entries(unreadByGroup).forEach(([groupId, unread]) => {
+      if (map[groupId]) return
+      map[groupId] = {
+        unreadChatCount: Number(unread.chat || 0),
+        latestChatPreview: unread.latestChatPreview,
+        latestChatSenderName: unread.latestChatSenderName,
+        latestChatAt: unread.latestChatAt
+      }
+    })
+    return map
+  }, [byGroupId, unreadByGroup])
+
+  const requestBrowserNotificationPermission = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setUiError('Browser notifications are not supported on this device.')
+      return
+    }
+
+    const permission = await Notification.requestPermission()
+    if (permission === 'granted') {
+      await updateNotificationPreferences({ browserNotifications: true })
+      setUiError(null)
+      return
+    }
+
+    setUiError('Notification permission was denied. You can enable it later in browser settings.')
+  }
+
+  const openNotificationTarget = (notification: AppNotification) => {
+    if (notification.groupId) switchGroup(notification.groupId)
+
+    if (notification.category === 'chat' || notification.messageId) {
+      setActive('chat')
+      if (notification.messageId) setHighlightedMessageId(notification.messageId)
+    } else if (notification.category === 'sidefeed') {
+      setActive('feed')
+    } else if (notification.category === 'sidenote') {
+      setActive('sidenotes')
+      if (notification.sidenoteId) setActiveSideNoteId(notification.sidenoteId)
+    }
+
+    markOneAsRead(notification.id).catch(() => undefined)
+  }
+
   if (groups.length === 0 || !currentGroup) {
     return (
       <div className="min-h-screen bg-[#07080b] text-white flex items-center justify-center p-6">
@@ -537,6 +698,7 @@ function AppContent() {
         onSwitchGroup={switchGroup}
         onJoinGroup={joinGroup}
         onLeaveCurrentGroup={() => currentGroup && leaveGroup(currentGroup.id)}
+        groupActivityById={groupActivityById}
       />
       <main className="flex-1 container mx-auto p-6">
         <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
@@ -556,13 +718,34 @@ function AppContent() {
               <button
                 key={item.key}
                 onClick={() => setActive(item.key)}
-                className={`rounded-xl px-4 py-2 text-sm font-medium transition ${active === item.key ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-900/30' : 'bg-[#0d1724] text-slate-300 hover:bg-[#132031] hover:text-white'}`}
+                className={`rounded-xl px-4 py-2 text-sm font-medium transition inline-flex items-center gap-2 ${active === item.key ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-900/30' : 'bg-[#0d1724] text-slate-300 hover:bg-[#132031] hover:text-white'}`}
               >
-                {item.label}
+                <span>{item.label}</span>
+                <UnreadBadge count={item.key === 'chat' ? totals.chat : item.key === 'feed' ? totals.sidefeed : totals.sidenote} />
               </button>
             ))}
           </div>
-          <div ref={menuRef} className="relative">
+          <div className="flex items-center gap-2">
+            {!notificationPrefs.browserNotifications && (
+              <button
+                onClick={requestBrowserNotificationPermission}
+                className="rounded-xl border border-slate-700 bg-[#0d1724] px-3 py-2 text-xs text-slate-200 hover:border-indigo-500 hover:bg-[#132031]"
+              >
+                Enable browser alerts
+              </button>
+            )}
+            <NotificationBell
+              unreadCount={unreadCount}
+              notifications={notifications}
+              loading={notificationsLoading}
+              loadingMore={notificationsLoadingMore}
+              hasMore={notificationsHasMore}
+              error={notificationsError}
+              onLoadMore={loadMoreNotifications}
+              onMarkAllRead={markEverythingAsRead}
+              onOpenNotification={openNotificationTarget}
+            />
+            <div ref={menuRef} className="relative">
             <button
               onClick={() => setShowMenu(prev => !prev)}
               className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#0d1724] px-4 py-2 text-sm font-medium text-white transition hover:border-indigo-500 hover:bg-[#132031]"
@@ -597,18 +780,68 @@ function AppContent() {
                 </div>
               </div>
             )}
+            </div>
           </div>
         </header>
 
         {uiError && <div className="mb-4 rounded-lg border border-red-700/40 bg-red-900/20 px-3 py-2 text-sm text-red-200">{uiError}</div>}
 
-        {active === 'chat' && <ChatView messages={groupMessages} sideNotes={groupSideNotes} members={currentMembers} friendIds={friendIds} onSend={sendMessageHandler} onReplyToMessage={createSideNoteHandler} onOpenSideNote={openSideNote} onResolveSideNote={toggleResolve} onOpenMedia={(m, kind, id, caption) => openMediaViewer(m, kind, id, caption)} onUndoPublish={undoPublish} onUnsendMessage={unsendMessage} currentUser={asUser} highlightedMessageId={highlightedMessageId} onClearHighlightedMessage={() => setHighlightedMessageId(null)} />}
+        {active === 'chat' && <ChatView messages={groupMessages} sideNotes={groupSideNotes} members={currentMembers} friendIds={friendIds} onSend={sendMessageHandler} onReplyToMessage={createSideNoteHandler} onOpenSideNote={openSideNote} onResolveSideNote={toggleResolve} onOpenMedia={(m, kind, id, caption) => openMediaViewer(m, kind, id, caption)} onUndoPublish={undoPublish} onUnsendMessage={unsendMessage} onAddPerson={() => setActive('members')} onRemoveMember={async memberId => {
+          if (!currentGroup) return
+          try {
+            await removeMember(currentGroup.id, memberId)
+          } catch (error) {
+            throw new Error(toFriendlyGroupError(error))
+          }
+        }} currentUser={asUser} highlightedMessageId={highlightedMessageId} onClearHighlightedMessage={() => setHighlightedMessageId(null)} />}
         {active === 'friends' && <FriendsView />}
         {active === 'groups' && <GroupsView groups={groups} currentGroup={currentGroup} allUsers={allUsers} onSwitchGroup={(groupId) => { switchGroup(groupId); setActive('chat') }} onLeaveGroup={leaveGroup} onCreateGroup={createGroup} onCopyInviteLink={getInviteLink} onInviteFriend={inviteFriendToGroup} onUpdateGroup={updateGroup} currentUserId={String(asUser.id)} />}
         {active === 'feed' && <FeedView posts={groupPosts} onAddPost={addPostHandler} onLike={likePostHandler} onOpenMedia={(m, id, caption) => openMediaViewer(m, 'post', id, caption)} onCreateSideNote={(from) => createSideNoteHandler(from)} onTogglePin={(id) => togglePinPost(id)} onDelete={(id) => deletePostHandler(id)} />}
         {active === 'sidenotes' && <SideNotesView notes={groupSideNotes} activeNoteId={activeSideNoteId} onAdd={createSideNoteHandler} onComment={addCommentToSideNoteHandler} onToggleResolve={toggleResolve} onTogglePin={togglePin} onDelete={deleteSideNoteHandler} onOpenMedia={(m, id, caption) => openMediaViewer(m, 'sidenote', id, caption)} onOpenSourceMessage={openSourceChatMessage} />}
-        {active === 'members' && <MembersView members={currentMembers} privacy="Invite-only private group" />}
-        {active === 'settings' && <SettingsPage />}
+        {active === 'members' && currentGroup && (
+          <MembersView
+            group={currentGroup}
+            members={currentMembers}
+            searchableUsers={allUsers}
+            currentUserId={String(asUser.id)}
+            onAddPeople={async userIds => {
+              try {
+                return await addPeopleToGroup(currentGroup.id, userIds)
+              } catch (error) {
+                throw new Error(toFriendlyGroupError(error))
+              }
+            }}
+            onRemoveMember={async userId => {
+              try {
+                await removeMember(currentGroup.id, userId)
+              } catch (error) {
+                throw new Error(toFriendlyGroupError(error))
+              }
+            }}
+            onLeaveGroup={async () => {
+              try {
+                await leaveGroup(currentGroup.id)
+              } catch (error) {
+                throw new Error(toFriendlyGroupError(error))
+              }
+            }}
+            onTransferAdmin={async userId => {
+              try {
+                await transferAdmin(currentGroup.id, userId)
+              } catch (error) {
+                throw new Error(toFriendlyGroupError(error))
+              }
+            }}
+            privacy="Invite-only private group"
+          />
+        )}
+        {active === 'settings' && (
+          <SettingsPage
+            notificationPrefs={notificationPrefs}
+            onUpdateNotificationPrefs={updateNotificationPreferences}
+            onRequestBrowserPermission={requestBrowserNotificationPermission}
+          />
+        )}
       </main>
 
       {mediaModalSelection && (

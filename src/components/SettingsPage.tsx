@@ -23,10 +23,19 @@ import { useProfile } from '../context/ProfileContext'
 import SettingsCard from './settings/SettingsCard'
 import ToggleSwitch from './settings/ToggleSwitch'
 import type { AppearanceMode, FeedSort, UploadQuality } from '../types/settings'
+import type { NotificationPreferences } from '../services/firebase/notificationService'
 
 const accentOptions = ['#7c3aed', '#06b6d4', '#22c55e', '#f97316', '#ef4444']
 
-export default function SettingsPage() {
+export default function SettingsPage({
+  notificationPrefs,
+  onUpdateNotificationPrefs,
+  onRequestBrowserPermission
+}: {
+  notificationPrefs?: NotificationPreferences
+  onUpdateNotificationPrefs?: (patch: Partial<NotificationPreferences>) => Promise<void> | void
+  onRequestBrowserPermission?: () => Promise<void> | void
+}) {
   const { settings, updateSettings, resetAllSettings } = useSettings()
   const { profile, setProfile } = useProfile()
   const { groups, currentGroup, allUsers, updateGroup, generateInviteLink, removeMember, promoteAdmin, deleteGroup, cleanupDuplicateDefaultGroups } = useGroups()
@@ -56,8 +65,9 @@ export default function SettingsPage() {
   }
 
   const query = search.trim().toLowerCase()
-  const isGroupAdmin = !!currentGroup && (String(currentGroup.ownerId) === String(profile.id) || (currentGroup.adminIds || []).includes(String(profile.id)))
-  const ownedStarterGroups = groups.filter(group => String(group.ownerId) === String(profile.id) && group.name.trim() === 'My First Group')
+  const currentAdminId = String(currentGroup?.adminId || currentGroup?.ownerId || '')
+  const isGroupAdmin = !!currentGroup && currentAdminId === String(profile.id)
+  const ownedStarterGroups = groups.filter(group => String(group.adminId || group.ownerId) === String(profile.id) && group.name.trim() === 'My First Group')
 
   const saveProfile = () => {
     setProfile(prev => ({
@@ -162,12 +172,19 @@ export default function SettingsPage() {
 
         {sectionMatches.notifications && (
           <SettingsCard title="Notifications" icon={<Bell size={18} />} description="Choose what should get your attention.">
-            <ToggleSwitch checked={settings.notifications.newComments} onChange={value => updateSettings(prev => ({ ...prev, notifications: { ...prev.notifications, newComments: value } }))} label="New comments" />
-            <ToggleSwitch checked={settings.notifications.newLikes} onChange={value => updateSettings(prev => ({ ...prev, notifications: { ...prev.notifications, newLikes: value } }))} label="New likes" />
-            <ToggleSwitch checked={settings.notifications.newSideNotes} onChange={value => updateSettings(prev => ({ ...prev, notifications: { ...prev.notifications, newSideNotes: value } }))} label="New SideNotes" />
-            <ToggleSwitch checked={settings.notifications.newGroupPosts} onChange={value => updateSettings(prev => ({ ...prev, notifications: { ...prev.notifications, newGroupPosts: value } }))} label="New group posts" />
-            <ToggleSwitch checked={settings.notifications.mentions} onChange={value => updateSettings(prev => ({ ...prev, notifications: { ...prev.notifications, mentions: value } }))} label="Mentions" />
-            <ToggleSwitch checked={settings.notifications.pushNotifications} onChange={value => updateSettings(prev => ({ ...prev, notifications: { ...prev.notifications, pushNotifications: value } }))} label="Push notifications" />
+            <ToggleSwitch checked={notificationPrefs?.chatMessages ?? true} onChange={value => onUpdateNotificationPrefs && onUpdateNotificationPrefs({ chatMessages: value })} label="Main chat messages" />
+            <ToggleSwitch checked={notificationPrefs?.sidefeedActivity ?? true} onChange={value => onUpdateNotificationPrefs && onUpdateNotificationPrefs({ sidefeedActivity: value })} label="Sidefeed activity" />
+            <ToggleSwitch checked={notificationPrefs?.sidenoteActivity ?? true} onChange={value => onUpdateNotificationPrefs && onUpdateNotificationPrefs({ sidenoteActivity: value })} label="Sidenote activity" />
+            <ToggleSwitch checked={notificationPrefs?.mentions ?? true} onChange={value => onUpdateNotificationPrefs && onUpdateNotificationPrefs({ mentions: value })} label="Mentions" />
+            <ToggleSwitch checked={notificationPrefs?.repliesToMyActivity ?? true} onChange={value => onUpdateNotificationPrefs && onUpdateNotificationPrefs({ repliesToMyActivity: value })} label="Replies to my activity" />
+            <ToggleSwitch checked={notificationPrefs?.browserNotifications ?? false} onChange={value => {
+              if (value && onRequestBrowserPermission) {
+                void onRequestBrowserPermission()
+                return
+              }
+              if (onUpdateNotificationPrefs) void onUpdateNotificationPrefs({ browserNotifications: value })
+            }} label="Browser notifications" />
+            <ToggleSwitch checked={notificationPrefs?.notificationSounds ?? false} onChange={value => onUpdateNotificationPrefs && onUpdateNotificationPrefs({ notificationSounds: value })} label="Notification sounds" />
             <input
               className="w-full rounded-lg border border-slate-700 bg-[#101926] p-2 text-sm"
               value={settings.notifications.quietHours}
@@ -382,18 +399,43 @@ export default function SettingsPage() {
                   <div className="space-y-2">
                     {currentGroup.memberIds.map(memberId => {
                       const member = allUsers.find(u => String(u.id) === String(memberId))
-                      const isOwner = String(memberId) === String(currentGroup.ownerId)
-                      const isAdmin = (currentGroup.adminIds || []).includes(String(memberId))
+                      const isAdmin = String(memberId) === currentAdminId
                       return (
                         <div key={memberId} className="flex items-center justify-between rounded-lg bg-slate-800 px-2 py-1">
                           <div>
                             <div className="text-sm">{member?.name || `User ${memberId}`}</div>
-                            <div className="text-xs text-slate-400 capitalize">{isOwner ? 'owner' : isAdmin ? 'admin' : 'member'}</div>
+                            <div className="text-xs text-slate-400 capitalize">{isAdmin ? 'administrator' : 'member'}</div>
                           </div>
-                          {!isOwner && (
+                          {!isAdmin && (
                             <div className="flex gap-2">
-                              {!isAdmin && <button onClick={() => promoteAdmin(currentGroup.id, String(memberId))} className="text-xs text-indigo-300 hover:text-indigo-200">Promote</button>}
-                              <button onClick={() => removeMember(currentGroup.id, String(memberId))} className="text-xs text-red-300 hover:text-red-200">Remove</button>
+                              <button
+                                onClick={async () => {
+                                  if (!window.confirm(`Transfer administrator role to ${member?.name || 'this member'}?`)) return
+                                  try {
+                                    await promoteAdmin(currentGroup.id, String(memberId))
+                                    notify('Administrator updated')
+                                  } catch (error) {
+                                    notify(error instanceof Error ? error.message : 'Failed to transfer admin')
+                                  }
+                                }}
+                                className="text-xs text-indigo-300 hover:text-indigo-200"
+                              >
+                                Make Admin
+                              </button>
+                              <button
+                                onClick={async () => {
+                                  if (!window.confirm(`Remove ${member?.name || 'this member'} from the group?`)) return
+                                  try {
+                                    await removeMember(currentGroup.id, String(memberId))
+                                    notify('Member removed')
+                                  } catch (error) {
+                                    notify(error instanceof Error ? error.message : 'Failed to remove member')
+                                  }
+                                }}
+                                className="text-xs text-red-300 hover:text-red-200"
+                              >
+                                Remove
+                              </button>
                             </div>
                           )}
                         </div>
@@ -401,8 +443,16 @@ export default function SettingsPage() {
                     })}
                   </div>
                 </div>
-                {String(currentGroup.ownerId) === String(profile.id) && (
-                  <button onClick={() => { deleteGroup(currentGroup.id); notify('Group deleted') }} className="rounded-lg border border-red-700 bg-red-900/30 px-3 py-2 text-sm text-red-200 hover:bg-red-900/50">
+                {isGroupAdmin && (
+                  <button onClick={async () => {
+                    if (!window.confirm('Delete this group?')) return
+                    try {
+                      await deleteGroup(currentGroup.id)
+                      notify('Group deleted')
+                    } catch (error) {
+                      notify(error instanceof Error ? error.message : 'Failed to delete group')
+                    }
+                  }} className="rounded-lg border border-red-700 bg-red-900/30 px-3 py-2 text-sm text-red-200 hover:bg-red-900/50">
                     Delete Group
                   </button>
                 )}

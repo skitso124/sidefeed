@@ -6,19 +6,19 @@ import { useFriends } from './FriendsContext'
 import { useAuth } from './AuthContext'
 import {
   addMemberToGroup,
+  addMembersToGroup,
   cleanupDuplicateDefaultGroups as cleanupDuplicateDefaultFirestoreGroups,
   createGroup as createFirestoreGroup,
   deleteGroup as deleteFirestoreGroup,
   ensureDefaultGroupForUser,
   joinGroupByInviteCode,
   leaveGroup as leaveFirestoreGroup,
-  listenToGroupMembers,
   listenToUserGroups,
   removeMemberFromGroup,
-  setMemberRole,
+  transferGroupAdmin,
   updateGroup as updateFirestoreGroup,
-  type FirestoreGroup,
-  type FirestoreGroupMember
+  type AddMembersResult,
+  type FirestoreGroup
 } from '../services/firebase/groupsService'
 
 type CreateGroupPayload = {
@@ -39,8 +39,10 @@ type GroupContextValue = {
   switchGroup: (groupId: string) => void
   updateGroup: (groupId: string, patch: Partial<Group>) => Promise<void>
   inviteMemberToGroup: (groupId: string, userId: string) => Promise<boolean>
+  addPeopleToGroup: (groupId: string, userIds: string[]) => Promise<AddMembersResult>
   removeMember: (groupId: string, userId: string) => Promise<void>
   promoteAdmin: (groupId: string, userId: string) => Promise<void>
+  transferAdmin: (groupId: string, userId: string) => Promise<void>
   generateInviteLink: (groupId: string) => Promise<string>
   cleanupDuplicateDefaultGroups: () => Promise<{ keptGroupId: string | null; deletedGroupIds: string[] }>
 }
@@ -58,18 +60,20 @@ function randomInviteCode() {
   return Math.random().toString(36).slice(2, 8).toUpperCase()
 }
 
+function dedupeIds(ids: string[]) {
+  return Array.from(new Set(ids.map(id => String(id).trim()).filter(Boolean)))
+}
+
 export function GroupProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth()
   const { asUser } = useProfile()
   const { users } = useFriends()
   const [groupDocs, setGroupDocs] = useState<FirestoreGroup[]>([])
-  const [membersByGroup, setMembersByGroup] = useState<Record<string, FirestoreGroupMember[]>>({})
   const [currentGroupId, setCurrentGroupId] = useState<string>('')
 
   useEffect(() => {
     if (!user) {
       setGroupDocs([])
-      setMembersByGroup({})
       setCurrentGroupId('')
       return
     }
@@ -97,7 +101,6 @@ export function GroupProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (groupDocs.length === 0) {
-      setMembersByGroup({})
       setCurrentGroupId('')
       return
     }
@@ -105,31 +108,22 @@ export function GroupProvider({ children }: { children: React.ReactNode }) {
     if (!groupDocs.some(group => group.id === currentGroupId)) {
       setCurrentGroupId(groupDocs[0].id)
     }
-
-    const unsubscribers = groupDocs.map(group =>
-      listenToGroupMembers(group.id, members => {
-        setMembersByGroup(prev => ({ ...prev, [group.id]: members }))
-      })
-    )
-
-    return () => {
-      unsubscribers.forEach(unsub => unsub())
-    }
   }, [groupDocs, currentGroupId])
 
   const groups = useMemo<Group[]>(() => {
     return groupDocs.map(group => {
-      const memberships = membersByGroup[group.id] || []
-      const memberIds = memberships.map(member => member.userId)
-      const adminIds = memberships.filter(member => member.role === 'admin' || member.role === 'owner').map(member => member.userId)
+      const adminId = String(group.adminId || group.ownerId || '')
+      const memberIds = dedupeIds(group.memberIds || [])
+      const safeMemberIds = adminId && !memberIds.includes(adminId) ? [...memberIds, adminId] : memberIds
       return {
         id: group.id,
         name: group.name,
         description: group.description || '',
         image: group.image || '',
-        ownerId: group.ownerId,
-        memberIds,
-        adminIds,
+        ownerId: String(group.ownerId || adminId),
+        adminId,
+        memberIds: safeMemberIds,
+        adminIds: adminId ? [adminId] : [],
         inviteCode: group.inviteCode,
         createdAt: toIso(group.createdAt),
         settings: {
@@ -138,7 +132,7 @@ export function GroupProvider({ children }: { children: React.ReactNode }) {
         }
       }
     })
-  }, [groupDocs, membersByGroup])
+  }, [groupDocs])
 
   const currentGroup = useMemo(() => groups.find(group => group.id === currentGroupId) || null, [groups, currentGroupId])
 
@@ -162,9 +156,10 @@ export function GroupProvider({ children }: { children: React.ReactNode }) {
         name: created.name,
         description: created.description || '',
         image: created.image || '',
-        ownerId: created.ownerId,
-        memberIds: [created.ownerId],
-        adminIds: [created.ownerId],
+        ownerId: String(created.ownerId || created.adminId || ''),
+        adminId: String(created.adminId || created.ownerId || ''),
+        memberIds: dedupeIds(created.memberIds || [String(created.adminId || created.ownerId || '')]),
+        adminIds: [String(created.adminId || created.ownerId || '')],
         inviteCode: created.inviteCode,
         createdAt: toIso(created.createdAt),
         settings: {
@@ -186,56 +181,42 @@ export function GroupProvider({ children }: { children: React.ReactNode }) {
       }
     },
     leaveGroup: async (groupId: string) => {
-      try {
-        await leaveFirestoreGroup(groupId)
-      } catch (error) {
-        console.error('leaveGroup failed', error)
-      }
+      await leaveFirestoreGroup(groupId)
     },
     deleteGroup: async (groupId: string) => {
-      try {
-        await deleteFirestoreGroup(groupId)
-      } catch (error) {
-        console.error('deleteGroup failed', error)
-      }
+      await deleteFirestoreGroup(groupId)
     },
     switchGroup: (groupId: string) => {
       setCurrentGroupId(groupId)
     },
     updateGroup: async (groupId: string, patch: Partial<Group>) => {
-      try {
-        await updateFirestoreGroup(groupId, {
-          name: patch.name,
-          description: patch.description,
-          image: patch.image,
-          inviteCode: patch.inviteCode
-        })
-      } catch (error) {
-        console.error('updateGroup failed', error)
-      }
+      await updateFirestoreGroup(groupId, {
+        name: patch.name,
+        description: patch.description,
+        image: patch.image,
+        inviteCode: patch.inviteCode
+      })
     },
     inviteMemberToGroup: async (groupId: string, userId: string) => {
       try {
-        await addMemberToGroup(groupId, userId, 'member')
-        return true
+        const result = await addMembersToGroup(groupId, [userId])
+        return result.addedUserIds.length > 0
       } catch (error) {
         console.error('inviteMemberToGroup failed', error)
         return false
       }
     },
+    addPeopleToGroup: async (groupId: string, userIds: string[]) => {
+      return addMembersToGroup(groupId, userIds)
+    },
     removeMember: async (groupId: string, userId: string) => {
-      try {
-        await removeMemberFromGroup(groupId, userId)
-      } catch (error) {
-        console.error('removeMember failed', error)
-      }
+      await removeMemberFromGroup(groupId, userId)
     },
     promoteAdmin: async (groupId: string, userId: string) => {
-      try {
-        await setMemberRole(groupId, userId, 'admin')
-      } catch (error) {
-        console.error('promoteAdmin failed', error)
-      }
+      await transferGroupAdmin(groupId, userId)
+    },
+    transferAdmin: async (groupId: string, userId: string) => {
+      await transferGroupAdmin(groupId, userId)
     },
     generateInviteLink: async (groupId: string) => {
       const inviteCode = randomInviteCode()

@@ -27,7 +27,7 @@ export type FirestoreSideNote = {
   sourceMessageAuthor?: string
   status: 'unresolved' | 'resolved'
   pinned?: boolean
-  comments?: Array<{ id: string | number; author: string; text: string; time?: string }>
+  comments?: Array<{ id: string | number; author: string; authorId?: string; text: string; time?: string }>
   media?: Array<{ type: 'image' | 'video'; url: string; thumbUrl?: string }>
   createdAt?: unknown
   updatedAt?: unknown
@@ -110,7 +110,6 @@ export async function resolveSideNote(sideNoteId: string) {
 }
 
 export async function reopenSideNote(sideNoteId: string) {
-  requireUid()
   await updateDoc(doc(db, 'sideNotes', sideNoteId), {
     status: 'unresolved',
     updatedAt: serverTimestamp()
@@ -130,7 +129,7 @@ export async function setSideNotePinned(sideNoteId: string, pinned: boolean) {
   })
 }
 
-export async function addSideNoteComment(sideNoteId: string, comment: { id: string | number; author: string; text: string; time?: string }) {
+export async function addSideNoteComment(sideNoteId: string, comment: { id: string | number; author: string; authorId?: string; text: string; time?: string }) {
   requireUid()
   await updateDoc(doc(db, 'sideNotes', sideNoteId), {
     comments: arrayUnion(comment),

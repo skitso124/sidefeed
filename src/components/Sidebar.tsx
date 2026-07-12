@@ -2,6 +2,23 @@ import React, { useState } from 'react'
 import type { Group } from '../types'
 import { Lock, Plus, Layers } from 'lucide-react'
 import CreateGroupModal from './CreateGroupModal'
+import UnreadBadge from './UnreadBadge'
+
+type GroupActivitySummary = {
+  unreadChatCount: number
+  latestChatPreview?: string
+  latestChatSenderName?: string
+  latestChatAt?: unknown
+}
+
+function toClock(value: unknown) {
+  if (!value) return ''
+  if (typeof value === 'object' && value !== null && 'toDate' in value && typeof (value as { toDate?: () => Date }).toDate === 'function') {
+    return (value as { toDate: () => Date }).toDate().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  }
+  if (typeof value === 'string') return value
+  return ''
+}
 
 type Props = {
   groups: Group[]
@@ -14,9 +31,10 @@ type Props = {
   onSwitchGroup: (groupId: string) => void
   onJoinGroup: (inviteCodeOrGroupId: string) => Promise<boolean> | boolean
   onLeaveCurrentGroup: () => void
+  groupActivityById?: Record<string, GroupActivitySummary>
 }
 
-export default function Sidebar({ groups, currentGroup, recentActivityCount, active, setActive, onCreateSideNote, onCreateGroup, onSwitchGroup, onJoinGroup, onLeaveCurrentGroup }: Props) {
+export default function Sidebar({ groups, currentGroup, recentActivityCount, active, setActive, onCreateSideNote, onCreateGroup, onSwitchGroup, onJoinGroup, onLeaveCurrentGroup, groupActivityById = {} }: Props) {
   const [creating, setCreating] = useState(false)
   const [joinCode, setJoinCode] = useState('')
 
@@ -59,15 +77,27 @@ export default function Sidebar({ groups, currentGroup, recentActivityCount, act
         <div className="mt-3 space-y-2 max-h-44 overflow-auto pr-1">
           {previewGroups.map(g => (
             <button key={g.id} onClick={() => onSwitchGroup(g.id)} className={`w-full text-left rounded-lg px-2 py-2 border ${currentGroup?.id === g.id ? 'border-indigo-400 bg-indigo-500/10' : 'border-slate-800 bg-[#0b121a]'}`}>
+              {(() => {
+                const summary = groupActivityById[g.id]
+                const preview = summary?.latestChatPreview || `${g.memberIds.length} members`
+                const sender = summary?.latestChatSenderName
+                const time = toClock(summary?.latestChatAt)
+                return (
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-md bg-slate-700 overflow-hidden flex items-center justify-center text-xs font-semibold">
                   {g.image ? <img src={g.image} alt={g.name} className="w-full h-full object-cover" /> : g.name.slice(0, 2).toUpperCase()}
                 </div>
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold truncate">{g.name}</div>
-                  <div className="text-xs text-slate-400">{g.memberIds.length} members</div>
+                  <div className="text-sm font-semibold truncate flex items-center gap-2">
+                    <span className="truncate">{g.name}</span>
+                    <UnreadBadge count={summary?.unreadChatCount || 0} />
+                  </div>
+                  <div className="text-xs text-slate-400 truncate">{sender ? `${sender}: ` : ''}{preview}</div>
+                  {time && <div className="text-[10px] text-slate-500">{time}</div>}
                 </div>
               </div>
+                )
+              })()}
             </button>
           ))}
         </div>

@@ -55,11 +55,12 @@ export default function GroupsView({ groups, currentGroup, allUsers, onSwitchGro
   }
 
   const getGroupMembers = (group: Group): GroupMemberWithRole[] => {
+    const adminId = String(group.adminId || group.ownerId)
     return group.memberIds.map(memberId => {
       const member = allUsers.find(user => String(user.id) === String(memberId)) || { id: memberId, name: `User ${memberId}` }
       const groupRole: GroupMemberWithRole['groupRole'] = String(memberId) === String(group.ownerId)
         ? 'owner'
-        : (group.adminIds || []).includes(String(memberId))
+        : String(memberId) === adminId
           ? 'admin'
           : 'member'
 
@@ -100,9 +101,8 @@ export default function GroupsView({ groups, currentGroup, allUsers, onSwitchGro
         {filteredGroups.map(group => {
           const active = currentGroup?.id === group.id
           const detailsOpen = !!expanded[group.id]
-          const isOwner = String(group.ownerId) === String(currentUserId)
-          const isAdmin = (group.adminIds || []).includes(String(currentUserId))
-          const canEditName = isOwner || isAdmin
+          const adminId = String(group.adminId || group.ownerId)
+          const canEditName = adminId === String(currentUserId)
           const isEditingName = editingGroupId === group.id
           const nameDraft = nameDraftByGroup[group.id] ?? group.name
 
@@ -167,10 +167,15 @@ export default function GroupsView({ groups, currentGroup, allUsers, onSwitchGro
                           setRenameMessage(prev => ({ ...prev, [group.id]: 'Group name cannot be empty.' }))
                           return
                         }
-                        await onUpdateGroup(group.id, { name: nextName })
-                        setRenameMessage(prev => ({ ...prev, [group.id]: 'Group name updated.' }))
-                        setEditingGroupId(null)
-                        window.setTimeout(() => setRenameMessage(prev => ({ ...prev, [group.id]: '' })), 1600)
+                        try {
+                          await onUpdateGroup(group.id, { name: nextName })
+                          setRenameMessage(prev => ({ ...prev, [group.id]: 'Group name updated.' }))
+                          setEditingGroupId(null)
+                          window.setTimeout(() => setRenameMessage(prev => ({ ...prev, [group.id]: '' })), 1600)
+                        } catch (error) {
+                          const message = error instanceof Error ? error.message : 'Failed to rename group.'
+                          setRenameMessage(prev => ({ ...prev, [group.id]: message }))
+                        }
                       }}
                       className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 text-sm hover:bg-emerald-600"
                     >

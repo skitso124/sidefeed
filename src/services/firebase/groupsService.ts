@@ -1,4 +1,6 @@
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -7,13 +9,12 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
-  writeBatch,
-  type Unsubscribe,
-  documentId
+  type Unsubscribe
 } from 'firebase/firestore'
 import { auth, db } from '../../config/firebase'
 
@@ -25,7 +26,9 @@ export type FirestoreGroup = {
   name: string
   description?: string
   image?: string
-  ownerId: string
+  ownerId?: string
+  adminId?: string
+  memberIds: string[]
   inviteCode: string
   createdAt?: unknown
   updatedAt?: unknown
@@ -39,13 +42,38 @@ export type FirestoreGroupMember = {
   joinedAt?: unknown
 }
 
+export type AddMembersResult = {
+  addedUserIds: string[]
+  alreadyMemberIds: string[]
+  missingUserIds: string[]
+}
+
+type GroupServiceErrorCode =
+  | 'not-authenticated'
+  | 'group-not-found'
+  | 'not-group-member'
+  | 'not-group-admin'
+  | 'invalid-selection'
+  | 'nothing-to-add'
+  | 'cannot-remove-admin'
+  | 'target-not-member'
+
+export class GroupServiceError extends Error {
+  code: GroupServiceErrorCode
+
+  constructor(code: GroupServiceErrorCode, message: string) {
+    super(message)
+    this.code = code
+  }
+}
+
 const groupsCol = collection(db, 'groups')
-const groupMembersCol = collection(db, 'groupMembers')
+const usersCol = collection(db, 'users')
 const defaultGroupBootstrapLocks = new Map<string, Promise<FirestoreGroup>>()
 
 function requireUid() {
   const uid = auth.currentUser?.uid
-  if (!uid) throw new Error('You must be authenticated.')
+  if (!uid) throw new GroupServiceError('not-authenticated', 'You must be authenticated.')
   return uid
 }
 
@@ -69,18 +97,65 @@ function getCreatedAtMillis(value: unknown) {
   return 0
 }
 
-async function getGroupsOwnedByUser(uid: string) {
-  const ownedGroups = await getDocs(query(groupsCol, where('ownerId', '==', uid)))
-  return ownedGroups.docs
-    .map(docSnap => {
-      const data = docSnap.data() as FirestoreGroup
-      return { ...data, id: data.id || docSnap.id }
-    })
-    .sort((left, right) => {
-      const createdAtDiff = getCreatedAtMillis(left.createdAt) - getCreatedAtMillis(right.createdAt)
-      if (createdAtDiff !== 0) return createdAtDiff
-      return left.id.localeCompare(right.id)
-    })
+function dedupeIds(ids: string[]) {
+  return Array.from(new Set(ids.map(id => String(id).trim()).filter(Boolean)))
+}
+
+function normalizeGroup(docId: string, raw: Partial<FirestoreGroup>): FirestoreGroup {
+  const initialMemberIds = dedupeIds(Array.isArray(raw.memberIds) ? raw.memberIds : [])
+  const adminId = String(raw.adminId || raw.ownerId || initialMemberIds[0] || '').trim()
+  const memberIds = adminId && !initialMemberIds.includes(adminId)
+    ? [...initialMemberIds, adminId]
+    : initialMemberIds
+
+  return {
+    id: raw.id || docId,
+    name: raw.name || 'New Group',
+    description: raw.description || '',
+    image: raw.image || '',
+    ownerId: raw.ownerId || adminId,
+    adminId,
+    memberIds,
+    inviteCode: raw.inviteCode || '',
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt
+  }
+}
+
+async function getGroupsForUser(uid: string) {
+  const [membershipGroups, ownerGroups] = await Promise.all([
+    getDocs(query(groupsCol, where('memberIds', 'array-contains', uid))),
+    getDocs(query(groupsCol, where('ownerId', '==', uid)))
+  ])
+
+  const byId = new Map<string, FirestoreGroup>()
+  for (const docSnap of [...membershipGroups.docs, ...ownerGroups.docs]) {
+    byId.set(docSnap.id, normalizeGroup(docSnap.id, docSnap.data() as Partial<FirestoreGroup>))
+  }
+
+  return Array.from(byId.values()).sort((left, right) => {
+    const createdAtDiff = getCreatedAtMillis(left.createdAt) - getCreatedAtMillis(right.createdAt)
+    if (createdAtDiff !== 0) return createdAtDiff
+    return left.id.localeCompare(right.id)
+  })
+}
+
+async function getGroupsAdministeredByUser(uid: string) {
+  const [adminGroups, ownerGroups] = await Promise.all([
+    getDocs(query(groupsCol, where('adminId', '==', uid))),
+    getDocs(query(groupsCol, where('ownerId', '==', uid)))
+  ])
+
+  const byId = new Map<string, FirestoreGroup>()
+  for (const docSnap of [...adminGroups.docs, ...ownerGroups.docs]) {
+    byId.set(docSnap.id, normalizeGroup(docSnap.id, docSnap.data() as Partial<FirestoreGroup>))
+  }
+
+  return Array.from(byId.values()).sort((left, right) => {
+    const createdAtDiff = getCreatedAtMillis(left.createdAt) - getCreatedAtMillis(right.createdAt)
+    if (createdAtDiff !== 0) return createdAtDiff
+    return left.id.localeCompare(right.id)
+  })
 }
 
 export async function createGroup(payload: { name: string; description?: string; image?: string }) {
@@ -94,43 +169,39 @@ export async function createGroup(payload: { name: string; description?: string;
     description: payload.description?.trim() || '',
     image: payload.image || '',
     ownerId: uid,
+    adminId: uid,
+    memberIds: [uid],
     inviteCode: randomInviteCode(),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   }
 
-  const membership: FirestoreGroupMember = {
-    id: memberDocId(groupId, uid),
-    groupId,
-    userId: uid,
-    role: 'owner',
-    joinedAt: serverTimestamp()
-  }
-
-  const batch = writeBatch(db)
-  batch.set(groupRef, groupData)
-  batch.set(doc(groupMembersCol, membership.id), membership)
-  await batch.commit()
-
+  await setDoc(groupRef, groupData)
   return groupData
 }
 
 export async function getOwnedGroupsForCurrentUser() {
   const uid = requireUid()
-  return getGroupsOwnedByUser(uid)
+  return getGroupsAdministeredByUser(uid)
 }
 
 export async function updateGroup(groupId: string, patch: Partial<Pick<FirestoreGroup, 'name' | 'description' | 'image' | 'inviteCode'>>) {
   const uid = requireUid()
   const groupRef = doc(db, 'groups', groupId)
   const snapshot = await getDoc(groupRef)
-  if (!snapshot.exists()) throw new Error('Group does not exist.')
+  if (!snapshot.exists()) throw new GroupServiceError('group-not-found', 'Group does not exist.')
 
-  const group = snapshot.data() as FirestoreGroup
-  if (group.ownerId !== uid) throw new Error('Only owner can update group.')
+  const group = normalizeGroup(snapshot.id, snapshot.data() as Partial<FirestoreGroup>)
+  if (group.adminId !== uid) throw new GroupServiceError('not-group-admin', 'Only the group administrator can update group details.')
+
+  const updatePayload: Partial<Pick<FirestoreGroup, 'name' | 'description' | 'image' | 'inviteCode'>> = {}
+  if (typeof patch.name === 'string') updatePayload.name = patch.name
+  if (typeof patch.description === 'string') updatePayload.description = patch.description
+  if (typeof patch.image === 'string') updatePayload.image = patch.image
+  if (typeof patch.inviteCode === 'string') updatePayload.inviteCode = patch.inviteCode
 
   await updateDoc(groupRef, {
-    ...patch,
+    ...updatePayload,
     updatedAt: serverTimestamp()
   })
 }
@@ -141,111 +212,176 @@ export async function deleteGroup(groupId: string) {
   const snapshot = await getDoc(groupRef)
   if (!snapshot.exists()) return
 
-  const group = snapshot.data() as FirestoreGroup
-  if (group.ownerId !== uid) throw new Error('Only owner can delete group.')
+  const group = normalizeGroup(snapshot.id, snapshot.data() as Partial<FirestoreGroup>)
+  if (group.adminId !== uid) throw new GroupServiceError('not-group-admin', 'Only the group administrator can delete this group.')
 
-  const memberDocs = await getDocs(query(groupMembersCol, where('groupId', '==', groupId)))
-
-  const batch = writeBatch(db)
-  batch.delete(groupRef)
-  memberDocs.docs.forEach(member => batch.delete(member.ref))
-  await batch.commit()
+  await deleteDoc(groupRef)
 }
 
-export async function addMemberToGroup(groupId: string, userId: string, role: FirestoreGroupMember['role'] = 'member') {
+export async function addMembersToGroup(groupId: string, rawUserIds: string[]): Promise<AddMembersResult> {
   const callerUid = requireUid()
-  const callerMembership = await getDoc(doc(groupMembersCol, memberDocId(groupId, callerUid)))
-  if (!callerMembership.exists()) throw new Error('You are not a member of this group.')
-
-  const callerRole = (callerMembership.data() as FirestoreGroupMember).role
-  if (!(callerRole === 'owner' || callerRole === 'admin')) throw new Error('Only owner/admin can add members.')
-
-  const newMember: FirestoreGroupMember = {
-    id: memberDocId(groupId, userId),
-    groupId,
-    userId,
-    role,
-    joinedAt: serverTimestamp()
+  const selectedUserIds = dedupeIds(rawUserIds).filter(userId => userId !== callerUid)
+  if (selectedUserIds.length === 0) {
+    throw new GroupServiceError('invalid-selection', 'Select at least one person to add.')
   }
 
-  await setDoc(doc(groupMembersCol, newMember.id), newMember, { merge: true })
+  const result = await runTransaction(db, async transaction => {
+    const groupRef = doc(db, 'groups', groupId)
+    const groupSnap = await transaction.get(groupRef)
+    if (!groupSnap.exists()) {
+      throw new GroupServiceError('group-not-found', 'This group no longer exists.')
+    }
+
+    const group = normalizeGroup(groupSnap.id, groupSnap.data() as Partial<FirestoreGroup>)
+    if (!group.memberIds.includes(callerUid)) {
+      throw new GroupServiceError('not-group-member', 'You are no longer a member of this group.')
+    }
+
+    const validUserIds: string[] = []
+    const missingUserIds: string[] = []
+    for (const userId of selectedUserIds) {
+      const userSnap = await transaction.get(doc(usersCol, userId))
+      if (userSnap.exists()) validUserIds.push(userId)
+      else missingUserIds.push(userId)
+    }
+
+    const alreadyMemberIds = validUserIds.filter(userId => group.memberIds.includes(userId))
+    const addedUserIds = validUserIds.filter(userId => !group.memberIds.includes(userId))
+
+    if (addedUserIds.length > 0) {
+      transaction.update(groupRef, {
+        memberIds: arrayUnion(...addedUserIds),
+        updatedAt: serverTimestamp()
+      })
+    }
+
+    return {
+      addedUserIds,
+      alreadyMemberIds,
+      missingUserIds
+    }
+  })
+
+  if (result.addedUserIds.length === 0) {
+    throw new GroupServiceError('nothing-to-add', 'Everyone selected is already in the group or unavailable.')
+  }
+
+  return result
+}
+
+export async function addMemberToGroup(groupId: string, userId: string, _role: FirestoreGroupMember['role'] = 'member') {
+  const result = await addMembersToGroup(groupId, [userId])
+  return result.addedUserIds[0]
 }
 
 export async function removeMemberFromGroup(groupId: string, userId: string) {
   const callerUid = requireUid()
-  const callerMembership = await getDoc(doc(groupMembersCol, memberDocId(groupId, callerUid)))
-  if (!callerMembership.exists()) throw new Error('You are not a member of this group.')
 
-  const callerRole = (callerMembership.data() as FirestoreGroupMember).role
-  if (!(callerRole === 'owner' || callerRole === 'admin') && callerUid !== userId) {
-    throw new Error('No permission to remove this member.')
-  }
+  await runTransaction(db, async transaction => {
+    const groupRef = doc(db, 'groups', groupId)
+    const groupSnap = await transaction.get(groupRef)
+    if (!groupSnap.exists()) {
+      throw new GroupServiceError('group-not-found', 'This group no longer exists.')
+    }
 
-  await deleteDoc(doc(groupMembersCol, memberDocId(groupId, userId)))
+    const group = normalizeGroup(groupSnap.id, groupSnap.data() as Partial<FirestoreGroup>)
+    if (!group.memberIds.includes(callerUid)) {
+      throw new GroupServiceError('not-group-member', 'You are no longer a member of this group.')
+    }
+
+    if (!group.memberIds.includes(userId)) {
+      throw new GroupServiceError('target-not-member', 'That user is not currently in the group.')
+    }
+
+    if (userId === callerUid) {
+      if (group.adminId === callerUid) {
+        throw new GroupServiceError('cannot-remove-admin', 'Transfer administrator access before leaving this group.')
+      }
+
+      transaction.update(groupRef, {
+        memberIds: arrayRemove(userId),
+        updatedAt: serverTimestamp()
+      })
+      return
+    }
+
+    if (group.adminId !== callerUid) {
+      throw new GroupServiceError('not-group-admin', 'Only the group administrator can remove other members.')
+    }
+
+    if (group.adminId === userId) {
+      throw new GroupServiceError('cannot-remove-admin', 'The group administrator cannot be removed from this action.')
+    }
+
+    transaction.update(groupRef, {
+      memberIds: arrayRemove(userId),
+      updatedAt: serverTimestamp()
+    })
+  })
+}
+
+export async function transferGroupAdmin(groupId: string, newAdminId: string) {
+  const callerUid = requireUid()
+
+  await runTransaction(db, async transaction => {
+    const groupRef = doc(db, 'groups', groupId)
+    const groupSnap = await transaction.get(groupRef)
+    if (!groupSnap.exists()) {
+      throw new GroupServiceError('group-not-found', 'This group no longer exists.')
+    }
+
+    const group = normalizeGroup(groupSnap.id, groupSnap.data() as Partial<FirestoreGroup>)
+    if (group.adminId !== callerUid) {
+      throw new GroupServiceError('not-group-admin', 'Only the current group administrator can transfer admin access.')
+    }
+
+    if (!group.memberIds.includes(newAdminId)) {
+      throw new GroupServiceError('target-not-member', 'Choose an existing group member as the new administrator.')
+    }
+
+    if (newAdminId === callerUid) return
+
+    transaction.update(groupRef, {
+      adminId: newAdminId,
+      ownerId: newAdminId,
+      updatedAt: serverTimestamp()
+    })
+  })
 }
 
 export async function setMemberRole(groupId: string, userId: string, role: FirestoreGroupMember['role']) {
-  const callerUid = requireUid()
-  const callerMembership = await getDoc(doc(groupMembersCol, memberDocId(groupId, callerUid)))
-  if (!callerMembership.exists()) throw new Error('You are not a member of this group.')
-
-  const callerRole = (callerMembership.data() as FirestoreGroupMember).role
-  if (!(callerRole === 'owner' || callerRole === 'admin')) throw new Error('Only owner/admin can update roles.')
-
-  await setDoc(doc(groupMembersCol, memberDocId(groupId, userId)), {
-    id: memberDocId(groupId, userId),
-    groupId,
-    userId,
-    role,
-    joinedAt: serverTimestamp()
-  }, { merge: true })
+  if (role !== 'admin') {
+    throw new Error('Only administrator transfer is supported in this version.')
+  }
+  await transferGroupAdmin(groupId, userId)
 }
 
 export async function leaveGroup(groupId: string) {
   const uid = requireUid()
-  const memberRef = doc(groupMembersCol, memberDocId(groupId, uid))
-  const groupRef = doc(db, 'groups', groupId)
-  const groupSnap = await getDoc(groupRef)
-  if (!groupSnap.exists()) return
-
-  const group = groupSnap.data() as FirestoreGroup
-  if (group.ownerId === uid) throw new Error('Owner cannot leave. Transfer ownership or delete group.')
-
-  await deleteDoc(memberRef)
+  await removeMemberFromGroup(groupId, uid)
 }
 
 export async function joinGroupByInviteCode(inviteCode: string) {
   const uid = requireUid()
   const normalized = inviteCode.trim().toUpperCase()
-  if (!normalized) throw new Error('Invite code is required.')
+  if (!normalized) throw new GroupServiceError('invalid-selection', 'Invite code is required.')
 
   const matches = await getDocs(query(groupsCol, where('inviteCode', '==', normalized), limit(1)))
-  if (matches.empty) throw new Error('Invite code not found.')
+  if (matches.empty) throw new GroupServiceError('group-not-found', 'Invite code not found.')
 
-  const group = matches.docs[0].data() as FirestoreGroup
-  await setDoc(doc(groupMembersCol, memberDocId(group.id, uid)), {
-    id: memberDocId(group.id, uid),
-    groupId: group.id,
-    userId: uid,
-    role: 'member',
-    joinedAt: serverTimestamp()
-  }, { merge: true })
+  const groupRef = matches.docs[0].ref
+  await updateDoc(groupRef, {
+    memberIds: arrayUnion(uid),
+    updatedAt: serverTimestamp()
+  })
 
-  return group.id
+  return groupRef.id
 }
 
 async function ensureDefaultGroupForUserInternal(uid: string) {
-  const ownedGroups = await getGroupsOwnedByUser(uid)
-  if (ownedGroups.length > 0) {
-    const oldestGroup = ownedGroups[0]
-    await setDoc(doc(groupMembersCol, memberDocId(oldestGroup.id, uid)), {
-      id: memberDocId(oldestGroup.id, uid),
-      groupId: oldestGroup.id,
-      userId: uid,
-      role: 'owner',
-      joinedAt: serverTimestamp()
-    }, { merge: true })
-    return oldestGroup
+  const groups = await getGroupsForUser(uid)
+  if (groups.length > 0) {
+    return groups[0]
   }
 
   return createGroup({
@@ -269,8 +405,8 @@ export async function ensureDefaultGroupForUser() {
 
 export async function cleanupDuplicateDefaultGroups() {
   const uid = requireUid()
-  const ownedGroups = await getGroupsOwnedByUser(uid)
-  const defaultGroups = ownedGroups.filter(group => group.name.trim() === DEFAULT_GROUP_NAME)
+  const administeredGroups = await getGroupsAdministeredByUser(uid)
+  const defaultGroups = administeredGroups.filter(group => group.name.trim() === DEFAULT_GROUP_NAME)
 
   if (defaultGroups.length <= 1) {
     return {
@@ -296,36 +432,46 @@ export function listenToUserGroups(uid: string, onChange: (groups: FirestoreGrou
     return () => undefined
   }
 
-  const membershipQuery = query(groupMembersCol, where('userId', '==', uid))
+  let memberGroups: FirestoreGroup[] = []
+  let ownerGroups: FirestoreGroup[] = []
 
-  return onSnapshot(membershipQuery, async membershipSnapshot => {
-    try {
-      const groupIds = membershipSnapshot.docs.map(docSnap => (docSnap.data() as FirestoreGroupMember).groupId)
-      if (groupIds.length === 0) {
-        onChange([])
-        return
-      }
-
-      const chunks: string[][] = []
-      for (let i = 0; i < groupIds.length; i += 10) {
-        chunks.push(groupIds.slice(i, i + 10))
-      }
-
-      const docs = await Promise.all(chunks.map(chunk => getDocs(query(groupsCol, where(documentId(), 'in', chunk)))))
-      const groups = docs.flatMap(snap => snap.docs.map(docSnap => {
-        const data = docSnap.data() as FirestoreGroup
-        return { ...data, id: data.id || docSnap.id }
-      }))
-
-      onChange(groups)
-    } catch (error) {
-      console.error('listenToUserGroups failed', error)
-      onChange([])
+  const emit = () => {
+    const byId = new Map<string, FirestoreGroup>()
+    for (const group of [...memberGroups, ...ownerGroups]) {
+      byId.set(group.id, group)
     }
+
+    const merged = Array.from(byId.values()).sort((left, right) => {
+      const createdAtDiff = getCreatedAtMillis(left.createdAt) - getCreatedAtMillis(right.createdAt)
+      if (createdAtDiff !== 0) return createdAtDiff
+      return left.id.localeCompare(right.id)
+    })
+
+    onChange(merged)
+  }
+
+  const unsubscribeMembers = onSnapshot(query(groupsCol, where('memberIds', 'array-contains', uid)), snapshot => {
+    memberGroups = snapshot.docs.map(docSnap => normalizeGroup(docSnap.id, docSnap.data() as Partial<FirestoreGroup>))
+    emit()
   }, error => {
-    console.error('listenToUserGroups snapshot failed', error)
-    onChange([])
+    console.error('listenToUserGroups member snapshot failed', error)
+    memberGroups = []
+    emit()
   })
+
+  const unsubscribeOwners = onSnapshot(query(groupsCol, where('ownerId', '==', uid)), snapshot => {
+    ownerGroups = snapshot.docs.map(docSnap => normalizeGroup(docSnap.id, docSnap.data() as Partial<FirestoreGroup>))
+    emit()
+  }, error => {
+    console.error('listenToUserGroups owner snapshot failed', error)
+    ownerGroups = []
+    emit()
+  })
+
+  return () => {
+    unsubscribeMembers()
+    unsubscribeOwners()
+  }
 }
 
 export function listenToGroupMembers(groupId: string, onChange: (members: FirestoreGroupMember[]) => void): Unsubscribe {
@@ -334,9 +480,22 @@ export function listenToGroupMembers(groupId: string, onChange: (members: Firest
     return () => undefined
   }
 
-  const membersQuery = query(groupMembersCol, where('groupId', '==', groupId))
-  return onSnapshot(membersQuery, snapshot => {
-    onChange(snapshot.docs.map(docSnap => docSnap.data() as FirestoreGroupMember))
+  return onSnapshot(doc(db, 'groups', groupId), snapshot => {
+    if (!snapshot.exists()) {
+      onChange([])
+      return
+    }
+
+    const group = normalizeGroup(snapshot.id, snapshot.data() as Partial<FirestoreGroup>)
+    const members = group.memberIds.map(memberId => ({
+      id: memberDocId(group.id, memberId),
+      groupId: group.id,
+      userId: memberId,
+      role: memberId === group.adminId ? 'owner' : 'member',
+      joinedAt: group.updatedAt
+    } satisfies FirestoreGroupMember))
+
+    onChange(members)
   }, error => {
     console.error('listenToGroupMembers failed', error)
     onChange([])

@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react'
 import type { ChatMessage, User, ID, SideNote } from '../types'
-import { ChevronDown, Send } from 'lucide-react'
+import { ChevronDown, Send, UserPlus } from 'lucide-react'
 
 type MemberWithRole = User & { groupRole: 'owner' | 'admin' | 'member' }
 
-export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSideNote, onResolveSideNote, onOpenMedia, onUndoPublish, onUnsendMessage, currentUser, sideNotes, members, friendIds, highlightedMessageId, onClearHighlightedMessage }: { messages: ChatMessage[]; onSend: (text: string, media?: { type: 'image' | 'video'; url: string; thumbUrl?: string }[], title?: string) => Promise<{ postId?: ID; messageId?: ID } | undefined> | { postId?: ID; messageId?: ID } | undefined; onReplyToMessage: (payload: { title: string; body: string; sourceMessageId: ID; sourceMessageText: string; sourceMessageAuthor: string }) => Promise<void> | void; onOpenSideNote: (noteId: ID) => void; onResolveSideNote: (noteId: ID) => Promise<void> | void; onOpenMedia?: (media: { url: string; thumbUrl?: string; type: 'image' | 'video' }, parentKind: 'post' | 'sidenote', parentId: ID, caption?: string) => void; onUndoPublish?: (postId: any, messageId?: any) => Promise<void> | void; onUnsendMessage?: (messageId: ID, removeFromFeed?: boolean) => Promise<void> | void; currentUser: User; sideNotes?: SideNote[]; members: MemberWithRole[]; friendIds: string[]; highlightedMessageId?: ID | null; onClearHighlightedMessage?: () => void }) {
+export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSideNote, onResolveSideNote, onOpenMedia, onUndoPublish, onUnsendMessage, onAddPerson, onRemoveMember, currentUser, sideNotes, members, friendIds, highlightedMessageId, onClearHighlightedMessage }: { messages: ChatMessage[]; onSend: (text: string, media?: { type: 'image' | 'video'; url: string; thumbUrl?: string }[], title?: string) => Promise<{ postId?: ID; messageId?: ID } | undefined> | { postId?: ID; messageId?: ID } | undefined; onReplyToMessage: (payload: { title: string; body: string; sourceMessageId: ID; sourceMessageText: string; sourceMessageAuthor: string }) => Promise<void> | void; onOpenSideNote: (noteId: ID) => void; onResolveSideNote: (noteId: ID) => Promise<void> | void; onOpenMedia?: (media: { url: string; thumbUrl?: string; type: 'image' | 'video' }, parentKind: 'post' | 'sidenote', parentId: ID, caption?: string) => void; onUndoPublish?: (postId: any, messageId?: any) => Promise<void> | void; onUnsendMessage?: (messageId: ID, removeFromFeed?: boolean) => Promise<void> | void; onAddPerson?: () => void; onRemoveMember?: (memberId: string, memberName: string) => Promise<void> | void; currentUser: User; sideNotes?: SideNote[]; members: MemberWithRole[]; friendIds: string[]; highlightedMessageId?: ID | null; onClearHighlightedMessage?: () => void }) {
   const [text, setText] = useState('')
   const [postTitle, setPostTitle] = useState('')
   const [undoInfo, setUndoInfo] = useState<{ postId: any; messageId: any } | null>(null)
@@ -13,6 +13,7 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [showMembersMenu, setShowMembersMenu] = useState(false)
+  const [membersMenuMessage, setMembersMenuMessage] = useState<string | null>(null)
   const [closingSideNoteIds, setClosingSideNoteIds] = useState<ID[]>([])
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null)
   const [replyTitle, setReplyTitle] = useState('')
@@ -128,6 +129,9 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
   }
 
   const unresolvedSideNotes = (sideNotes || []).filter(note => !(note.isResolved ?? note.resolved))
+  const currentMember = members.find(member => String(member.id) === String(currentUser.id))
+  const canAddPeople = currentMember?.groupRole === 'owner' || currentMember?.groupRole === 'admin'
+  const canRemovePeople = canAddPeople
 
   const resolveFromChat = (noteId: ID) => {
     setClosingSideNoteIds(prev => prev.includes(noteId) ? prev : [...prev, noteId])
@@ -183,10 +187,28 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
           {showMembersMenu && (
             <div className="absolute right-0 top-full z-30 mt-2 w-64 overflow-hidden rounded-2xl border border-slate-700 bg-[#0b111b] shadow-2xl shadow-black/40">
               <div className="border-b border-slate-800 px-4 py-3 text-xs uppercase tracking-[0.2em] text-slate-500">Current Group</div>
+              {canAddPeople && onAddPerson && (
+                <div className="border-b border-slate-800 p-2">
+                  <button
+                    onClick={() => {
+                      setShowMembersMenu(false)
+                      onAddPerson()
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-3 py-2 text-left text-sm text-indigo-100 hover:bg-indigo-500/20"
+                  >
+                    <UserPlus size={14} />
+                    Add person
+                  </button>
+                </div>
+              )}
+              {membersMenuMessage && (
+                <div className="border-b border-slate-800 px-3 py-2 text-xs text-slate-300">{membersMenuMessage}</div>
+              )}
               <div className="max-h-72 overflow-auto p-2">
                 {members.map(member => {
                   const online = member.status === 'online' || member.status === 'Online'
                   const friend = friendIds.includes(String(member.id))
+                  const canRemoveThisMember = canRemovePeople && member.groupRole === 'member' && String(member.id) !== String(currentUser.id)
                   return (
                     <div key={member.id} className="flex items-center justify-between rounded-xl px-3 py-2 text-sm hover:bg-slate-800/80">
                       <div className="min-w-0 flex items-center gap-2">
@@ -201,9 +223,30 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
                           </div>
                         </div>
                       </div>
-                      <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${online ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-700 text-slate-300'}`}>
-                        {online ? 'Online' : 'Offline'}
-                      </span>
+                      <div className="shrink-0 flex items-center gap-2">
+                        <span className={`rounded-full px-2 py-0.5 text-xs ${online ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-700 text-slate-300'}`}>
+                          {online ? 'Online' : 'Offline'}
+                        </span>
+                        {canRemoveThisMember && onRemoveMember && (
+                          <button
+                            onClick={async () => {
+                              const confirmed = window.confirm(`Remove ${member.name} from this group?`)
+                              if (!confirmed) return
+                              setMembersMenuMessage(null)
+                              try {
+                                await onRemoveMember(String(member.id), member.name)
+                                setMembersMenuMessage(`${member.name} was removed.`)
+                              } catch (error) {
+                                const message = error instanceof Error ? error.message : 'Failed to remove member.'
+                                setMembersMenuMessage(message)
+                              }
+                            }}
+                            className="rounded-full border border-red-700/50 bg-red-900/20 px-2 py-0.5 text-xs text-red-200 hover:bg-red-900/40"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )
                 })}
