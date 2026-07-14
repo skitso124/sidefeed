@@ -3,7 +3,6 @@ import { Timestamp } from 'firebase/firestore'
 import { useAuth } from './context/AuthContext'
 import LoginPage from './components/LoginPage'
 import SignupPage from './components/SignupPage'
-import Sidebar from './components/Sidebar'
 import ChatView from './components/ChatView'
 import FeedView from './components/FeedView'
 import SideNotesView from './components/SideNotesView'
@@ -11,7 +10,7 @@ import MembersView from './components/MembersView'
 import SettingsPage from './components/SettingsPage'
 import GroupsView from './components/GroupsView'
 import FriendsView from './components/FriendsView'
-import type { ChatMessage, FeedPost, SideNote, ID } from './types'
+import type { ChatMessage, FeedPost, SideNote, ID, MediaAttachment } from './types'
 import PhotoModal from './components/PhotoModal'
 import NotificationBell from './components/NotificationBell'
 import UnreadBadge from './components/UnreadBadge'
@@ -21,7 +20,7 @@ import { useFriends } from './context/FriendsContext'
 import { useUnreadCounts } from './hooks/useUnreadCounts'
 import { useNotifications } from './hooks/useNotifications'
 import { useChatReadState, useSidefeedReadState, useSidenoteReadState } from './hooks/useReadState'
-import { Menu, LogOut } from 'lucide-react'
+import { Menu, LogOut, Camera } from 'lucide-react'
 import { ensureDefaultGroupForUser } from './services/firebase/groupsService'
 import type { AppNotification } from './services/firebase/notificationService'
 import {
@@ -55,11 +54,22 @@ import {
   setSideNotePinned,
   type FirestoreSideNote
 } from './services/firebase/sideNotesService'
+import { deleteStorageObjectByPath, uploadImageToUserPath, validateImageFile } from './services/firebase/storageService'
 
 type AuthPage = 'login' | 'signup'
 
+const Sidebar = React.lazy(() => import('./components/Sidebar'))
+
 const STORAGE_KEYS = {
-  active: (userId: string) => `sidefeed-active-${userId}`
+  active: (userId: string) => `sidefeed-active-${userId}`,
+  sidebarCollapsed: (userId: string) => `sidefeed-sidebar-collapsed-${userId}`
+}
+
+function getFocusableElements(container: HTMLElement | null) {
+  if (!container) return [] as HTMLElement[]
+  return Array.from(
+    container.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')
+  )
 }
 
 function loadFromStorage<T>(key: string, fallback: T): T {
@@ -124,19 +134,92 @@ function AppContent() {
   const [mediaModalParent, setMediaModalParent] = useState<{ kind: 'post' | 'sidenote'; id: ID } | null>(null)
   const [showMenu, setShowMenu] = useState(false)
   const [uiError, setUiError] = useState<string | null>(null)
+  const [groupAvatarUploadProgress, setGroupAvatarUploadProgress] = useState<number>(0)
+  const [groupAvatarUploading, setGroupAvatarUploading] = useState(false)
   const previousDisplayNameRef = useRef(profile.displayName)
   const menuRef = useRef<HTMLDivElement | null>(null)
+  const groupAvatarInputRef = useRef<HTMLInputElement | null>(null)
   const seenNotificationIdsRef = useRef<Set<string>>(new Set())
+  const mobileSidebarRef = useRef<HTMLDivElement | null>(null)
+  const mobileMenuButtonRef = useRef<HTMLButtonElement | null>(null)
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false)
+  const [isMobileViewport, setIsMobileViewport] = useState(() => {
+    if (typeof window === 'undefined') return false
+    return window.matchMedia('(max-width: 767px)').matches
+  })
+  const [isDesktopSidebarCollapsed, setIsDesktopSidebarCollapsed] = useState<boolean>(() => user ? loadFromStorage(STORAGE_KEYS.sidebarCollapsed(user.uid), false) : false)
 
   const chatReadState = useChatReadState(currentGroup?.id || null)
   const sidefeedReadState = useSidefeedReadState(currentGroup?.id || null)
   const sidenoteReadState = useSidenoteReadState(currentGroup?.id || null)
 
   useEffect(() => {
+    if (typeof window === 'undefined') return
+    const mediaQuery = window.matchMedia('(max-width: 767px)')
+    const onViewportChange = (event: MediaQueryListEvent) => {
+      setIsMobileViewport(event.matches)
+      if (!event.matches) setIsMobileSidebarOpen(false)
+    }
+
+    setIsMobileViewport(mediaQuery.matches)
+    mediaQuery.addEventListener('change', onViewportChange)
+    return () => mediaQuery.removeEventListener('change', onViewportChange)
+  }, [])
+
+  useEffect(() => {
+    if (!isMobileSidebarOpen || !isMobileViewport) return
+
+    const panel = mobileSidebarRef.current
+    const focusable = getFocusableElements(panel)
+    focusable[0]?.focus()
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsMobileSidebarOpen(false)
+        return
+      }
+      if (event.key !== 'Tab') return
+
+      const elements = getFocusableElements(panel)
+      if (elements.length === 0) {
+        event.preventDefault()
+        return
+      }
+
+      const first = elements[0]
+      const last = elements[elements.length - 1]
+      const activeElement = document.activeElement as HTMLElement | null
+
+      if (event.shiftKey && activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    document.body.style.overflow = 'hidden'
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      document.body.style.overflow = ''
+      mobileMenuButtonRef.current?.focus()
+    }
+  }, [isMobileSidebarOpen, isMobileViewport])
+
+  useEffect(() => {
     if (user) {
       window.localStorage.setItem(STORAGE_KEYS.active(user.uid), JSON.stringify(active))
+      window.localStorage.setItem(STORAGE_KEYS.sidebarCollapsed(user.uid), JSON.stringify(isDesktopSidebarCollapsed))
     }
-  }, [active, user])
+  }, [active, isDesktopSidebarCollapsed, user])
+
+  useEffect(() => {
+    if (!user) return
+    setIsDesktopSidebarCollapsed(loadFromStorage(STORAGE_KEYS.sidebarCollapsed(user.uid), false))
+  }, [user])
 
   useEffect(() => {
     if (!user || !currentGroup) {
@@ -349,7 +432,7 @@ function AppContent() {
     })
   }, [currentGroup, allUsers])
 
-  async function sendMessageHandler(text: string, media?: { type: 'image' | 'video'; url: string; thumbUrl?: string }[], title?: string) {
+  async function sendMessageHandler(text: string, media?: MediaAttachment[], title?: string) {
     if (!currentGroup) return undefined
     if (!text.trim() && (!media || media.length === 0)) return undefined
 
@@ -478,7 +561,7 @@ function AppContent() {
     }
   }
 
-  async function createSideNoteHandler(from: { title?: string; body?: string; originalMessage?: string; media?: { type: 'image' | 'video'; url: string; thumbUrl?: string }[]; sourceMessageId?: ID; sourceMessageText?: string; sourceMessageAuthor?: string } | null) {
+  async function createSideNoteHandler(from: { title?: string; body?: string; originalMessage?: string; media?: MediaAttachment[]; sourceMessageId?: ID; sourceMessageText?: string; sourceMessageAuthor?: string } | null) {
     if (!currentGroup) return
     try {
       const sourceMessageText = from?.sourceMessageText || from?.originalMessage || ''
@@ -630,6 +713,46 @@ function AppContent() {
     return map
   }, [byGroupId, unreadByGroup])
 
+  const isCurrentUserGroupAdmin = useMemo(() => {
+    if (!currentGroup) return false
+    return String(currentGroup.adminId || currentGroup.ownerId) === String(asUser.id)
+  }, [currentGroup, asUser.id])
+
+  const updateGroupAvatar = async (file: File) => {
+    if (!currentGroup) return
+    try {
+      validateImageFile(file)
+    } catch (error) {
+      setUiError(error instanceof Error ? error.message : 'Please choose a valid image file.')
+      return
+    }
+
+    try {
+      setGroupAvatarUploading(true)
+      setGroupAvatarUploadProgress(0)
+      const uploaded = await uploadImageToUserPath(file, progress => setGroupAvatarUploadProgress(progress))
+      const previousImagePath = currentGroup.imagePath || ''
+
+      await updateGroup(currentGroup.id, {
+        imageUrl: uploaded.imageUrl,
+        imagePath: uploaded.imagePath,
+        imageWidth: uploaded.imageWidth,
+        imageHeight: uploaded.imageHeight,
+        imageMimeType: uploaded.imageMimeType
+      })
+
+      if (previousImagePath && previousImagePath !== uploaded.imagePath) {
+        await deleteStorageObjectByPath(previousImagePath)
+      }
+
+      setUiError(null)
+    } catch (error) {
+      setUiError(error instanceof Error ? error.message : 'Failed to update group avatar.')
+    } finally {
+      setGroupAvatarUploading(false)
+    }
+  }
+
   const requestBrowserNotificationPermission = async () => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
       setUiError('Browser notifications are not supported on this device.')
@@ -686,30 +809,96 @@ function AppContent() {
   }
 
   return (
-    <div className="flex min-h-screen bg-[#07080b] text-white">
-      <Sidebar
-        groups={groups}
-        currentGroup={currentGroup}
-        recentActivityCount={groupMessages.length + groupPosts.length + groupSideNotes.length}
-        active={active}
-        setActive={setActive}
-        onCreateSideNote={() => createSideNoteHandler(null)}
-        onCreateGroup={createGroup}
-        onSwitchGroup={switchGroup}
-        onJoinGroup={joinGroup}
-        onLeaveCurrentGroup={() => currentGroup && leaveGroup(currentGroup.id)}
-        groupActivityById={groupActivityById}
-      />
-      <main className="flex-1 container mx-auto p-6">
-        <header className="mb-6 flex flex-wrap items-start justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <img src="/sidefeed-logo.png" alt="SideFeed logo" className="h-16 w-auto" />
-            <div>
-              <h1 className="text-2xl font-semibold">SideFeed</h1>
-              <p className="text-sm text-slate-400">{currentGroup.name} · {currentGroup.memberIds.length} members</p>
+    <div className="flex min-h-screen max-w-full overflow-x-hidden bg-[#07080b] text-white">
+      <div className="hidden md:block">
+        {!isDesktopSidebarCollapsed && (
+          <React.Suspense fallback={<aside className="w-72 border-r border-slate-800 bg-[#0f1720]" />}>
+            <Sidebar
+              onToggleCollapse={() => setIsDesktopSidebarCollapsed(true)}
+              groups={groups}
+              currentGroup={currentGroup}
+              recentActivityCount={groupMessages.length + groupPosts.length + groupSideNotes.length}
+              active={active}
+              setActive={setActive}
+              onCreateSideNote={() => createSideNoteHandler(null)}
+              onCreateGroup={createGroup}
+              onSwitchGroup={switchGroup}
+              onJoinGroup={joinGroup}
+              onLeaveCurrentGroup={() => currentGroup && leaveGroup(currentGroup.id)}
+              groupActivityById={groupActivityById}
+            />
+          </React.Suspense>
+        )}
+      </div>
+
+      {isMobileViewport && isMobileSidebarOpen && (
+        <div className="fixed inset-0 z-[60] md:hidden" aria-modal="true" role="dialog">
+          <button
+            aria-label="Close sidebar"
+            className="absolute inset-0 bg-black/60"
+            onClick={() => setIsMobileSidebarOpen(false)}
+          />
+          <div
+            id="mobile-sidebar"
+            ref={mobileSidebarRef}
+            className="sidebar-in absolute left-0 top-0 h-full w-[min(86vw,22rem)] max-w-full overflow-hidden border-r border-slate-700 bg-[#0f1720] shadow-2xl"
+          >
+            <React.Suspense fallback={<aside className="h-full w-full border-r border-slate-800 bg-[#0f1720]" />}>
+              <Sidebar
+                mobile
+                onItemSelect={() => setIsMobileSidebarOpen(false)}
+                groups={groups}
+                currentGroup={currentGroup}
+                recentActivityCount={groupMessages.length + groupPosts.length + groupSideNotes.length}
+                active={active}
+                setActive={setActive}
+                onCreateSideNote={() => createSideNoteHandler(null)}
+                onCreateGroup={createGroup}
+                onSwitchGroup={switchGroup}
+                onJoinGroup={joinGroup}
+                onLeaveCurrentGroup={() => currentGroup && leaveGroup(currentGroup.id)}
+                groupActivityById={groupActivityById}
+              />
+            </React.Suspense>
+          </div>
+        </div>
+      )}
+
+      <main className="min-w-0 w-full max-w-full flex-1 px-3 pb-4 pt-4 sm:px-4 md:container md:mx-auto md:p-6">
+        <header className="mb-6 flex flex-wrap items-start justify-between gap-3 md:gap-4">
+          <div className="flex min-w-0 items-center gap-3 md:gap-4">
+            <button
+              ref={mobileMenuButtonRef}
+              onClick={() => setIsMobileSidebarOpen(true)}
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-[#0d1724] text-white transition hover:border-indigo-500 hover:bg-[#132031] md:hidden"
+              aria-label="Open navigation menu"
+              aria-controls="mobile-sidebar"
+              aria-expanded={isMobileSidebarOpen}
+            >
+              <Menu size={18} />
+            </button>
+            <button
+              onClick={() => setIsDesktopSidebarCollapsed(prev => !prev)}
+              className="hidden h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-[#0d1724] text-white transition hover:border-indigo-500 hover:bg-[#132031] md:inline-flex"
+              aria-label={isDesktopSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            >
+              <Menu size={18} />
+            </button>
+            <div className="h-12 w-12 overflow-hidden rounded-xl border border-slate-700 bg-[#0d1724] md:h-16 md:w-16">
+              {currentGroup.image ? (
+                <img src={currentGroup.image} alt={`${currentGroup.name} avatar`} className="h-full w-full object-cover" />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center text-base font-semibold text-slate-200 md:text-lg">
+                  {currentGroup.name.slice(0, 2).toUpperCase()}
+                </div>
+              )}
+            </div>
+            <div className="min-w-0">
+              <h1 className="truncate text-xl font-semibold md:text-2xl">{currentGroup.name}</h1>
+              <p className="truncate text-sm text-slate-400">{currentGroup.name} · {currentGroup.memberIds.length} members</p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full flex-wrap items-center gap-2 md:w-auto">
             {[
               { key: 'chat' as const, label: 'Chat' },
               { key: 'feed' as const, label: 'SideFeed' },
@@ -718,7 +907,7 @@ function AppContent() {
               <button
                 key={item.key}
                 onClick={() => setActive(item.key)}
-                className={`rounded-xl px-4 py-2 text-sm font-medium transition inline-flex items-center gap-2 ${active === item.key ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-900/30' : 'bg-[#0d1724] text-slate-300 hover:bg-[#132031] hover:text-white'}`}
+                className={`min-h-[44px] rounded-xl px-4 py-2 text-sm font-medium transition inline-flex items-center gap-2 ${active === item.key ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-900/30' : 'bg-[#0d1724] text-slate-300 hover:bg-[#132031] hover:text-white'}`}
               >
                 <span>{item.label}</span>
                 <UnreadBadge count={item.key === 'chat' ? totals.chat : item.key === 'feed' ? totals.sidefeed : totals.sidenote} />
@@ -729,7 +918,7 @@ function AppContent() {
             {!notificationPrefs.browserNotifications && (
               <button
                 onClick={requestBrowserNotificationPermission}
-                className="rounded-xl border border-slate-700 bg-[#0d1724] px-3 py-2 text-xs text-slate-200 hover:border-indigo-500 hover:bg-[#132031]"
+                className="min-h-[44px] rounded-xl border border-slate-700 bg-[#0d1724] px-3 py-2 text-xs text-slate-200 hover:border-indigo-500 hover:bg-[#132031]"
               >
                 Enable browser alerts
               </button>
@@ -746,54 +935,114 @@ function AppContent() {
               onOpenNotification={openNotificationTarget}
             />
             <div ref={menuRef} className="relative">
-            <button
-              onClick={() => setShowMenu(prev => !prev)}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-700 bg-[#0d1724] px-4 py-2 text-sm font-medium text-white transition hover:border-indigo-500 hover:bg-[#132031]"
-            >
-              <Menu size={16} />
-              Menu
-            </button>
-            {showMenu && (
-              <div className="absolute right-0 top-full z-40 mt-2 w-56 overflow-hidden rounded-2xl border border-slate-700 bg-[#0b111b] shadow-2xl shadow-black/40">
-                <div className="border-b border-slate-800 px-4 py-3 text-xs uppercase tracking-[0.2em] text-slate-500">Navigate</div>
-                <div className="p-2">
-                  {navigationItems.map(item => (
+              <input
+                ref={groupAvatarInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                className="hidden"
+                onChange={event => {
+                  const file = event.target.files?.[0]
+                  if (file) {
+                    updateGroupAvatar(file)
+                  }
+                  event.currentTarget.value = ''
+                }}
+              />
+              <button
+                onClick={() => setShowMenu(prev => !prev)}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-700 bg-[#0d1724] px-4 py-2 text-sm font-medium text-white transition hover:border-indigo-500 hover:bg-[#132031]"
+              >
+                <Menu size={16} />
+                Menu
+              </button>
+              {showMenu && (
+                <div className="absolute right-0 top-full z-40 mt-2 w-56 overflow-hidden rounded-2xl border border-slate-700 bg-[#0b111b] shadow-2xl shadow-black/40">
+                  <div className="border-b border-slate-800 px-4 py-3">
+                    <div className="mb-2 text-xs uppercase tracking-[0.2em] text-slate-500">Group</div>
+                    <div className="flex items-center gap-2">
+                      <div className="h-8 w-8 overflow-hidden rounded-md border border-slate-700 bg-[#0d1724]">
+                        {currentGroup.image ? (
+                          <img src={currentGroup.image} alt={`${currentGroup.name} avatar`} className="h-full w-full object-cover" />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-xs font-semibold text-slate-200">
+                            {currentGroup.name.slice(0, 2).toUpperCase()}
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0 text-sm text-slate-200 truncate">{currentGroup.name}</div>
+                    </div>
+                    {isCurrentUserGroupAdmin && (
+                      <button
+                        disabled={groupAvatarUploading}
+                        onClick={() => {
+                          groupAvatarInputRef.current?.click()
+                          setShowMenu(false)
+                        }}
+                        className="mt-3 inline-flex min-h-[44px] w-full items-center gap-2 rounded-xl border border-slate-700 bg-[#0d1724] px-3 py-2 text-left text-sm text-slate-100 hover:border-indigo-500 hover:bg-[#132031] disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <Camera size={15} />
+                        {groupAvatarUploading ? `Uploading... ${Math.round(groupAvatarUploadProgress)}%` : 'Change Group Avatar'}
+                      </button>
+                    )}
+                  </div>
+                  <div className="border-b border-slate-800 px-4 py-3 text-xs uppercase tracking-[0.2em] text-slate-500">Navigate</div>
+                  <div className="p-2">
+                    {navigationItems.map(item => (
+                      <button
+                        key={item.key}
+                        onClick={() => {
+                          setActive(item.key)
+                          setShowMenu(false)
+                        }}
+                        className={`flex min-h-[44px] w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm transition ${active === item.key ? 'bg-indigo-500/20 text-indigo-200' : 'text-slate-200 hover:bg-slate-800'}`}
+                      >
+                        <span>{item.label}</span>
+                        {active === item.key && <span className="text-xs text-indigo-300">Current</span>}
+                      </button>
+                    ))}
                     <button
-                      key={item.key}
-                      onClick={() => {
-                        setActive(item.key)
-                        setShowMenu(false)
-                      }}
-                      className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-sm transition ${active === item.key ? 'bg-indigo-500/20 text-indigo-200' : 'text-slate-200 hover:bg-slate-800'}`}
+                      onClick={() => { logout(); setShowMenu(false) }}
+                      className="mt-2 flex min-h-[44px] w-full items-center gap-2 rounded-xl border-t border-slate-700 px-3 py-2 pt-2 text-left text-sm text-red-200 hover:bg-red-900/20"
                     >
-                      <span>{item.label}</span>
-                      {active === item.key && <span className="text-xs text-indigo-300">Current</span>}
+                      <LogOut size={16} />
+                      Sign Out
                     </button>
-                  ))}
-                  <button
-                    onClick={() => { logout(); setShowMenu(false) }}
-                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm text-red-200 hover:bg-red-900/20 mt-2 border-t border-slate-700 pt-2"
-                  >
-                    <LogOut size={16} />
-                    Sign Out
-                  </button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )}
             </div>
           </div>
         </header>
 
         {uiError && <div className="mb-4 rounded-lg border border-red-700/40 bg-red-900/20 px-3 py-2 text-sm text-red-200">{uiError}</div>}
 
-        {active === 'chat' && <ChatView messages={groupMessages} sideNotes={groupSideNotes} members={currentMembers} friendIds={friendIds} onSend={sendMessageHandler} onReplyToMessage={createSideNoteHandler} onOpenSideNote={openSideNote} onResolveSideNote={toggleResolve} onOpenMedia={(m, kind, id, caption) => openMediaViewer(m, kind, id, caption)} onUndoPublish={undoPublish} onUnsendMessage={unsendMessage} onAddPerson={() => setActive('members')} onRemoveMember={async memberId => {
-          if (!currentGroup) return
-          try {
-            await removeMember(currentGroup.id, memberId)
-          } catch (error) {
-            throw new Error(toFriendlyGroupError(error))
-          }
-        }} currentUser={asUser} highlightedMessageId={highlightedMessageId} onClearHighlightedMessage={() => setHighlightedMessageId(null)} />}
+        {active === 'chat' && (
+          <ChatView
+            messages={groupMessages}
+            sideNotes={groupSideNotes}
+            members={currentMembers}
+            friendIds={friendIds}
+            onSend={sendMessageHandler}
+            onReplyToMessage={createSideNoteHandler}
+            onOpenSideNote={openSideNote}
+            onResolveSideNote={toggleResolve}
+            onOpenMedia={(m, kind, id, caption) => openMediaViewer(m, kind, id, caption)}
+            onUndoPublish={undoPublish}
+            onUnsendMessage={unsendMessage}
+            onAddPerson={() => setActive('members')}
+            onRemoveMember={async memberId => {
+              if (!currentGroup) return
+              try {
+                await removeMember(currentGroup.id, memberId)
+              } catch (error) {
+                throw new Error(toFriendlyGroupError(error))
+              }
+            }}
+            currentUser={asUser}
+            highlightedMessageId={highlightedMessageId}
+            onClearHighlightedMessage={() => setHighlightedMessageId(null)}
+          />
+        )}
         {active === 'friends' && <FriendsView />}
         {active === 'groups' && <GroupsView groups={groups} currentGroup={currentGroup} allUsers={allUsers} onSwitchGroup={(groupId) => { switchGroup(groupId); setActive('chat') }} onLeaveGroup={leaveGroup} onCreateGroup={createGroup} onCopyInviteLink={getInviteLink} onInviteFriend={inviteFriendToGroup} onUpdateGroup={updateGroup} currentUserId={String(asUser.id)} />}
         {active === 'feed' && <FeedView posts={groupPosts} onAddPost={addPostHandler} onLike={likePostHandler} onOpenMedia={(m, id, caption) => openMediaViewer(m, 'post', id, caption)} onCreateSideNote={(from) => createSideNoteHandler(from)} onTogglePin={(id) => togglePinPost(id)} onDelete={(id) => deletePostHandler(id)} />}

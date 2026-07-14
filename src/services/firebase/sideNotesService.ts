@@ -4,6 +4,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   onSnapshot,
   orderBy,
   query,
@@ -13,6 +14,8 @@ import {
   type Unsubscribe
 } from 'firebase/firestore'
 import { auth, db } from '../../config/firebase'
+import type { MediaAttachment } from '../../types'
+import { deleteStorageObjectsByPaths } from './storageService'
 
 export type FirestoreSideNote = {
   id?: string
@@ -28,7 +31,7 @@ export type FirestoreSideNote = {
   status: 'unresolved' | 'resolved'
   pinned?: boolean
   comments?: Array<{ id: string | number; author: string; authorId?: string; text: string; time?: string }>
-  media?: Array<{ type: 'image' | 'video'; url: string; thumbUrl?: string }>
+  media?: MediaAttachment[]
   createdAt?: unknown
   updatedAt?: unknown
 }
@@ -47,7 +50,7 @@ export async function createSideNote(payload: {
   body: string
   createdByName: string
   createdByPhotoURL?: string
-  media?: Array<{ type: 'image' | 'video'; url: string; thumbUrl?: string }>
+  media?: MediaAttachment[]
 }) {
   const uid = requireUid()
   const createdRef = await addDoc(sideNotesCol, {
@@ -77,7 +80,7 @@ export async function createSideNoteFromMessage(payload: {
   sourceMessageAuthor: string
   createdByName: string
   createdByPhotoURL?: string
-  media?: Array<{ type: 'image' | 'video'; url: string; thumbUrl?: string }>
+  media?: MediaAttachment[]
 }) {
   const uid = requireUid()
   const createdRef = await addDoc(sideNotesCol, {
@@ -118,7 +121,14 @@ export async function reopenSideNote(sideNoteId: string) {
 
 export async function deleteSideNote(sideNoteId: string) {
   requireUid()
-  await deleteDoc(doc(db, 'sideNotes', sideNoteId))
+  const sideNoteRef = doc(db, 'sideNotes', sideNoteId)
+  const snap = await getDoc(sideNoteRef)
+  const mediaPaths = snap.exists()
+    ? ((snap.data() as FirestoreSideNote).media || []).map(item => item.imagePath || '').filter(Boolean)
+    : []
+
+  await deleteDoc(sideNoteRef)
+  await deleteStorageObjectsByPaths(mediaPaths)
 }
 
 export async function setSideNotePinned(sideNoteId: string, pinned: boolean) {

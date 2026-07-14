@@ -1,36 +1,110 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { useFriends } from '../context/FriendsContext'
+import { uploadImageToUserPath, validateImageFile } from '../services/firebase/storageService'
 
 type Props = {
   open: boolean
   onClose: () => void
-  onCreateGroup: (payload: { name: string; description: string; image?: string; inviteFriendIds?: string[] }) => Promise<any> | void
+  onCreateGroup: (payload: {
+    name: string
+    description: string
+    image?: string
+    imageUrl?: string
+    imagePath?: string
+    imageWidth?: number
+    imageHeight?: number
+    imageMimeType?: string
+    inviteFriendIds?: string[]
+  }) => Promise<any> | void
 }
 
 export default function CreateGroupModal({ open, onClose, onCreateGroup }: Props) {
   const { friends } = useFriends()
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
-  const [image, setImage] = useState<string>('')
+  const [imageFile, setImageFile] = useState<File | null>(null)
+  const [imagePreviewUrl, setImagePreviewUrl] = useState<string>('')
+  const [uploadProgress, setUploadProgress] = useState<number>(0)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [inviteFriendIds, setInviteFriendIds] = useState<string[]>([])
   const generatedInviteCode = useMemo(() => Math.random().toString(36).slice(2, 8).toUpperCase(), [open])
+
+  useEffect(() => {
+    return () => {
+      if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl)
+    }
+  }, [imagePreviewUrl])
 
   if (!open) return null
 
   const handleImage = (file?: File) => {
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => setImage(reader.result as string)
-    reader.readAsDataURL(file)
+    if (!file) {
+      setImageFile(null)
+      if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl)
+      setImagePreviewUrl('')
+      return
+    }
+
+    try {
+      validateImageFile(file)
+      setErrorMessage(null)
+      setImageFile(file)
+      if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl)
+      setImagePreviewUrl(URL.createObjectURL(file))
+    } catch (error) {
+      setImageFile(null)
+      if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl)
+      setImagePreviewUrl('')
+      setErrorMessage(error instanceof Error ? error.message : 'Invalid image file.')
+    }
   }
 
   const submitCreateGroup = async () => {
-    await onCreateGroup({ name, description, image: image || undefined, inviteFriendIds })
-    setName('')
-    setDescription('')
-    setImage('')
-    setInviteFriendIds([])
-    onClose()
+    if (isSubmitting) return
+    setErrorMessage(null)
+    setIsSubmitting(true)
+
+    try {
+      let imagePayload: {
+        imageUrl?: string
+        imagePath?: string
+        imageWidth?: number
+        imageHeight?: number
+        imageMimeType?: string
+      } = {}
+
+      if (imageFile) {
+        const uploaded = await uploadImageToUserPath(imageFile, progress => setUploadProgress(progress))
+        imagePayload = {
+          imageUrl: uploaded.imageUrl,
+          imagePath: uploaded.imagePath,
+          imageWidth: uploaded.imageWidth,
+          imageHeight: uploaded.imageHeight,
+          imageMimeType: uploaded.imageMimeType
+        }
+      }
+
+      await onCreateGroup({
+        name,
+        description,
+        ...imagePayload,
+        inviteFriendIds
+      })
+
+      setName('')
+      setDescription('')
+      setImageFile(null)
+      if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl)
+      setImagePreviewUrl('')
+      setUploadProgress(0)
+      setInviteFriendIds([])
+      onClose()
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Failed to create group.')
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   const toggleInviteFriend = (friendId: string) => {
@@ -49,7 +123,16 @@ export default function CreateGroupModal({ open, onClose, onCreateGroup }: Props
         <div className="mt-3 space-y-2">
           <input value={name} onChange={e => setName(e.target.value)} placeholder="Group Name" className="w-full rounded border border-slate-700 bg-transparent px-3 py-2" />
           <textarea value={description} onChange={e => setDescription(e.target.value)} placeholder="Description" className="w-full rounded border border-slate-700 bg-transparent px-3 py-2" rows={3} />
-          <input type="file" accept="image/*" onChange={e => handleImage(e.currentTarget.files?.[0])} className="w-full text-sm" />
+          <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={e => handleImage(e.currentTarget.files?.[0])} className="w-full text-sm" />
+          {imagePreviewUrl && (
+            <div className="overflow-hidden rounded-lg border border-slate-700 bg-[#0a1119]">
+              <img src={imagePreviewUrl} alt="Group preview" className="h-28 w-full object-cover" />
+            </div>
+          )}
+          {isSubmitting && imageFile && (
+            <div className="text-xs text-slate-400">Uploading image... {Math.round(uploadProgress)}%</div>
+          )}
+          {errorMessage && <div className="text-xs text-red-300">{errorMessage}</div>}
 
           <div className="rounded border border-slate-700 bg-[#0a1119] p-3">
             <div className="mb-2 text-sm font-medium text-slate-200">Invite Friends</div>
@@ -78,8 +161,8 @@ export default function CreateGroupModal({ open, onClose, onCreateGroup }: Props
           </div>
         </div>
         <div className="mt-4 flex justify-end gap-2">
-          <button onClick={onClose} className="rounded bg-slate-700 px-3 py-1">Cancel</button>
-          <button onClick={submitCreateGroup} className="rounded bg-indigo-600 px-3 py-1 hover:bg-indigo-500">Create</button>
+          <button onClick={onClose} disabled={isSubmitting} className="rounded bg-slate-700 px-3 py-1 disabled:opacity-60">Cancel</button>
+          <button onClick={submitCreateGroup} disabled={isSubmitting} className="rounded bg-indigo-600 px-3 py-1 hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60">{isSubmitting ? 'Creating...' : 'Create'}</button>
         </div>
       </div>
     </div>

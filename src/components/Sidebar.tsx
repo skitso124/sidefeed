@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import type { Group } from '../types'
-import { Lock, Plus, Layers } from 'lucide-react'
+import { Lock, Plus, Layers, ChevronLeft } from 'lucide-react'
 import CreateGroupModal from './CreateGroupModal'
 import UnreadBadge from './UnreadBadge'
 
@@ -27,14 +27,27 @@ type Props = {
   active: string
   setActive: (s: any) => void
   onCreateSideNote: () => void
-  onCreateGroup: (payload: { name: string; description: string; image?: string; inviteFriendIds?: string[] }) => Promise<any> | void
+  onCreateGroup: (payload: {
+    name: string
+    description: string
+    image?: string
+    imageUrl?: string
+    imagePath?: string
+    imageWidth?: number
+    imageHeight?: number
+    imageMimeType?: string
+    inviteFriendIds?: string[]
+  }) => Promise<any> | void
   onSwitchGroup: (groupId: string) => void
   onJoinGroup: (inviteCodeOrGroupId: string) => Promise<boolean> | boolean
   onLeaveCurrentGroup: () => void
   groupActivityById?: Record<string, GroupActivitySummary>
+  onItemSelect?: () => void
+  mobile?: boolean
+  onToggleCollapse?: () => void
 }
 
-export default function Sidebar({ groups, currentGroup, recentActivityCount, active, setActive, onCreateSideNote, onCreateGroup, onSwitchGroup, onJoinGroup, onLeaveCurrentGroup, groupActivityById = {} }: Props) {
+export default function Sidebar({ groups, currentGroup, recentActivityCount, active, setActive, onCreateSideNote, onCreateGroup, onSwitchGroup, onJoinGroup, onLeaveCurrentGroup, groupActivityById = {}, onItemSelect, mobile = false, onToggleCollapse }: Props) {
   const [creating, setCreating] = useState(false)
   const [joinCode, setJoinCode] = useState('')
 
@@ -47,15 +60,26 @@ export default function Sidebar({ groups, currentGroup, recentActivityCount, act
   }, [groups, currentGroup])
 
   return (
-    <aside className="w-72 p-6 bg-[#0f1720] border-r border-slate-800 h-screen sticky top-0">
-      <div className="flex items-center gap-3 mb-6">
-        <div className="w-[7.5rem] h-[7.5rem] flex items-center justify-center overflow-hidden">
-          <img src="/sidefeed-logo.png" alt="SideFeed logo" className="w-[18.75rem] h-[18.75rem] object-contain" />
+    <aside className={`${mobile ? 'w-full h-full overflow-y-auto p-4 sm:p-5' : 'w-72 p-6 h-screen sticky top-0'} bg-[#0f1720] border-r border-slate-800`}>
+      <div className="mb-6 flex items-start justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-[7.5rem] h-[7.5rem] flex items-center justify-center overflow-hidden">
+            <img src="/sidefeed-logo.png" alt="SideFeed logo" className="w-[18.75rem] h-[18.75rem] object-contain" />
+          </div>
+          <div>
+            <h1 className="text-lg font-bold">SideFeed</h1>
+            <p className="text-sm text-slate-400">Private group chat, organized with feeds and side conversations.</p>
+          </div>
         </div>
-        <div>
-          <h1 className="text-lg font-bold">SideFeed</h1>
-          <p className="text-sm text-slate-400">Private group chat, organized with feeds and side conversations.</p>
-        </div>
+        {!mobile && onToggleCollapse && (
+          <button
+            onClick={onToggleCollapse}
+            className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-700 bg-[#0d1724] text-white transition hover:border-indigo-500 hover:bg-[#132031]"
+            aria-label="Collapse sidebar"
+          >
+            <ChevronLeft size={18} />
+          </button>
+        )}
       </div>
 
       {currentGroup && (
@@ -65,18 +89,18 @@ export default function Sidebar({ groups, currentGroup, recentActivityCount, act
           <p className="text-sm text-slate-400">{currentGroup.memberIds.length} members · active group</p>
           <p className="text-xs text-slate-500 mt-1">Recent activity: {recentActivityCount}</p>
           <p className="text-xs text-slate-500 mt-2 truncate">{currentGroup.description}</p>
-          <button onClick={onLeaveCurrentGroup} className="mt-3 text-xs bg-slate-700 px-2 py-1 rounded">Leave Group</button>
+          <button onClick={() => { onLeaveCurrentGroup(); onItemSelect?.() }} className="mt-3 min-h-[44px] text-xs bg-slate-700 px-3 py-1 rounded">Leave Group</button>
         </div>
       )}
 
       <div className="card mb-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center text-sm text-slate-400 gap-2"><Layers size={14} /> <span>Groups</span></div>
-          <button onClick={() => setCreating(true)} className="text-xs bg-slate-700 px-2 py-1 rounded inline-flex items-center gap-1"><Plus size={12} />Create</button>
+          <button onClick={() => setCreating(true)} className="min-h-[44px] text-xs bg-slate-700 px-3 py-1 rounded inline-flex items-center gap-1"><Plus size={12} />Create</button>
         </div>
         <div className="mt-3 space-y-2 max-h-44 overflow-auto pr-1">
           {previewGroups.map(g => (
-            <button key={g.id} onClick={() => onSwitchGroup(g.id)} className={`w-full text-left rounded-lg px-2 py-2 border ${currentGroup?.id === g.id ? 'border-indigo-400 bg-indigo-500/10' : 'border-slate-800 bg-[#0b121a]'}`}>
+            <button key={g.id} onClick={() => { onSwitchGroup(g.id); onItemSelect?.() }} className={`w-full min-h-[44px] text-left rounded-lg px-2 py-2 border ${currentGroup?.id === g.id ? 'border-indigo-400 bg-indigo-500/10' : 'border-slate-800 bg-[#0b121a]'}`}>
               {(() => {
                 const summary = groupActivityById[g.id]
                 const preview = summary?.latestChatPreview || `${g.memberIds.length} members`
@@ -101,17 +125,22 @@ export default function Sidebar({ groups, currentGroup, recentActivityCount, act
             </button>
           ))}
         </div>
-        <button onClick={() => setActive('groups')} className="mt-2 text-xs text-indigo-300 hover:text-indigo-200">
+        <button onClick={() => { setActive('groups'); onItemSelect?.() }} className="mt-2 min-h-[44px] text-xs text-indigo-300 hover:text-indigo-200">
           View All Groups
         </button>
         <div className="mt-3 flex gap-1">
-          <input value={joinCode} onChange={e => setJoinCode(e.target.value)} placeholder="Invite code" className="flex-1 rounded border border-slate-700 bg-transparent px-2 py-1 text-xs" />
-          <button onClick={async () => { if (await onJoinGroup(joinCode)) setJoinCode('') }} className="text-xs bg-slate-700 px-2 py-1 rounded">Join</button>
+          <input value={joinCode} onChange={e => setJoinCode(e.target.value)} placeholder="Invite code" className="min-h-[44px] flex-1 rounded border border-slate-700 bg-transparent px-2 py-1 text-base md:text-xs" />
+          <button onClick={async () => {
+            if (await onJoinGroup(joinCode)) {
+              setJoinCode('')
+              onItemSelect?.()
+            }
+          }} className="min-h-[44px] text-xs bg-slate-700 px-3 py-1 rounded">Join</button>
         </div>
       </div>
 
       <div className="mt-6">
-        <button onClick={onCreateSideNote} className="w-full bg-indigo-600 hover:bg-indigo-500 text-white py-2 rounded-lg">Create SideNote</button>
+        <button onClick={() => { onCreateSideNote(); onItemSelect?.() }} className="w-full min-h-[44px] bg-indigo-600 hover:bg-indigo-500 text-white py-2 rounded-lg">Create SideNote</button>
       </div>
 
       <CreateGroupModal open={creating} onClose={() => setCreating(false)} onCreateGroup={onCreateGroup} />

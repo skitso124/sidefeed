@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   onSnapshot,
   orderBy,
   query,
@@ -11,6 +12,8 @@ import {
   type Unsubscribe
 } from 'firebase/firestore'
 import { auth, db } from '../../config/firebase'
+import type { MediaAttachment } from '../../types'
+import { deleteStorageObjectsByPaths } from './storageService'
 
 export type FirestoreMessage = {
   id?: string
@@ -19,7 +22,7 @@ export type FirestoreMessage = {
   senderName: string
   senderPhotoURL?: string
   text: string
-  media?: Array<{ type: 'image' | 'video'; url: string; thumbUrl?: string }>
+  media?: MediaAttachment[]
   sourceSideNoteId?: string
   feedPostId?: string
   createdAt?: unknown
@@ -60,7 +63,7 @@ export async function sendMessageWithMedia(payload: {
   senderName: string
   senderPhotoURL?: string
   text: string
-  media: Array<{ type: 'image' | 'video'; url: string; thumbUrl?: string }>
+  media: MediaAttachment[]
   feedPostId?: string
 }) {
   const uid = requireUid()
@@ -80,7 +83,16 @@ export async function sendMessageWithMedia(payload: {
 
 export async function deleteMessage(messageId: string) {
   requireUid()
-  await deleteDoc(doc(db, 'messages', messageId))
+  const messageRef = doc(db, 'messages', messageId)
+  const messageSnap = await getDoc(messageRef)
+  const messageData = messageSnap.exists() ? (messageSnap.data() as FirestoreMessage) : null
+
+  await deleteDoc(messageRef)
+
+  if (!messageData || messageData.feedPostId) return
+
+  const paths = (messageData.media || []).map(item => item.imagePath || '').filter(Boolean)
+  await deleteStorageObjectsByPaths(paths)
 }
 
 export async function replyToMessageAsSideNote(payload: {

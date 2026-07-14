@@ -88,17 +88,18 @@ export default function SettingsView() {
                 Upload picture
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
                   className="hidden"
                   onChange={e => {
                     const file = e.currentTarget.files?.[0]
                     if (!file) return
-                    const reader = new FileReader()
-                    reader.onload = () => {
-                      updateSettings(prev => ({ ...prev, profile: { ...prev.profile, avatarUrl: reader.result as string } }))
-                      notify('Profile photo updated')
+                    const previousAvatar = settings.profile.avatarUrl
+                    const previewUrl = URL.createObjectURL(file)
+                    updateSettings(prev => ({ ...prev, profile: { ...prev.profile, avatarUrl: previewUrl } }))
+                    if (previousAvatar && previousAvatar.startsWith('blob:')) {
+                      URL.revokeObjectURL(previousAvatar)
                     }
-                    reader.readAsDataURL(file)
+                    notify('Profile photo updated')
                   }}
                 />
               </label>

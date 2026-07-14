@@ -17,6 +17,8 @@ import {
   type Unsubscribe
 } from 'firebase/firestore'
 import { auth, db } from '../../config/firebase'
+import type { MediaAttachment } from '../../types'
+import { deleteStorageObjectsByPaths } from './storageService'
 
 export type FirestorePost = {
   id?: string
@@ -26,7 +28,7 @@ export type FirestorePost = {
   authorPhotoURL?: string
   title?: string
   body?: string
-  media?: Array<{ type: 'image' | 'video'; url: string; thumbUrl?: string }>
+  media?: MediaAttachment[]
   likes: string[]
   pinned?: boolean
   createdAt?: unknown
@@ -59,7 +61,7 @@ export async function createPost(payload: {
   authorPhotoURL?: string
   title?: string
   body?: string
-  media?: Array<{ type: 'image' | 'video'; url: string; thumbUrl?: string }>
+  media?: MediaAttachment[]
 }) {
   const uid = requireUid()
   const createdRef = await addDoc(postsCol, {
@@ -113,11 +115,19 @@ export async function unpinPost(postId: string) {
 
 export async function deletePost(postId: string) {
   requireUid()
+  const postRef = doc(db, 'posts', postId)
+  const postSnap = await getDoc(postRef)
+  const mediaPaths = postSnap.exists()
+    ? ((postSnap.data() as FirestorePost).media || []).map(item => item.imagePath || '').filter(Boolean)
+    : []
+
   const comments = await getDocs(query(postCommentsCol, where('postId', '==', postId)))
   const batch = writeBatch(db)
-  batch.delete(doc(db, 'posts', postId))
+  batch.delete(postRef)
   comments.docs.forEach(comment => batch.delete(comment.ref))
   await batch.commit()
+
+  await deleteStorageObjectsByPaths(mediaPaths)
 }
 
 export async function addPostComment(payload: {

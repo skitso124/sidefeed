@@ -1,5 +1,15 @@
 export type ID = string | number
 
+export type MediaAttachment = {
+  type: 'image' | 'video'
+  url: string
+  thumbUrl?: string
+  imagePath?: string
+  imageWidth?: number
+  imageHeight?: number
+  imageMimeType?: string
+}
+
 export type User = {
   id: ID
   name: string
@@ -22,7 +32,7 @@ export type ChatMessage = {
   text: string
   time?: string
   sideNoteId?: ID
-  media?: { type: 'image' | 'video'; url: string; thumbUrl?: string }[]
+  media?: MediaAttachment[]
   feedPostId?: ID
 }
 
@@ -42,7 +52,7 @@ export type FeedPost = {
   body: string
   image?: string
   video?: string
-  media?: { type: 'image' | 'video'; url: string; thumbUrl?: string }[]
+  media?: MediaAttachment[]
   likes: number
   pinned?: boolean
   pinnedBy?: string
@@ -73,7 +83,7 @@ export type SideNote = {
   isResolved?: boolean
   comments: SideNoteComment[]
   time?: string
-  media?: { type: 'image' | 'video'; url: string; thumbUrl?: string }[]
+  media?: MediaAttachment[]
 }
 
 export type Group = {
@@ -81,6 +91,11 @@ export type Group = {
   name: string
   description: string
   image?: string
+  imageUrl?: string
+  imagePath?: string
+  imageWidth?: number
+  imageHeight?: number
+  imageMimeType?: string
   ownerId: string
   adminId?: string
   memberIds: string[]

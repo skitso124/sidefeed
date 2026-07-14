@@ -1,16 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react'
-import type { ChatMessage, User, ID, SideNote } from '../types'
+import type { ChatMessage, User, ID, SideNote, MediaAttachment } from '../types'
 import { ChevronDown, Send, UserPlus } from 'lucide-react'
+import { uploadImageToUserPath, validateImageFile } from '../services/firebase/storageService'
 
 type MemberWithRole = User & { groupRole: 'owner' | 'admin' | 'member' }
 
-export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSideNote, onResolveSideNote, onOpenMedia, onUndoPublish, onUnsendMessage, onAddPerson, onRemoveMember, currentUser, sideNotes, members, friendIds, highlightedMessageId, onClearHighlightedMessage }: { messages: ChatMessage[]; onSend: (text: string, media?: { type: 'image' | 'video'; url: string; thumbUrl?: string }[], title?: string) => Promise<{ postId?: ID; messageId?: ID } | undefined> | { postId?: ID; messageId?: ID } | undefined; onReplyToMessage: (payload: { title: string; body: string; sourceMessageId: ID; sourceMessageText: string; sourceMessageAuthor: string }) => Promise<void> | void; onOpenSideNote: (noteId: ID) => void; onResolveSideNote: (noteId: ID) => Promise<void> | void; onOpenMedia?: (media: { url: string; thumbUrl?: string; type: 'image' | 'video' }, parentKind: 'post' | 'sidenote', parentId: ID, caption?: string) => void; onUndoPublish?: (postId: any, messageId?: any) => Promise<void> | void; onUnsendMessage?: (messageId: ID, removeFromFeed?: boolean) => Promise<void> | void; onAddPerson?: () => void; onRemoveMember?: (memberId: string, memberName: string) => Promise<void> | void; currentUser: User; sideNotes?: SideNote[]; members: MemberWithRole[]; friendIds: string[]; highlightedMessageId?: ID | null; onClearHighlightedMessage?: () => void }) {
+type PendingUpload = {
+  id: string
+  previewUrl: string
+  uploading: boolean
+  progress: number
+  uploaded?: MediaAttachment
+  error?: string
+}
+
+export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSideNote, onResolveSideNote, onOpenMedia, onUndoPublish, onUnsendMessage, onAddPerson, onRemoveMember, currentUser, sideNotes, members, friendIds, highlightedMessageId, onClearHighlightedMessage }: { messages: ChatMessage[]; onSend: (text: string, media?: MediaAttachment[], title?: string) => Promise<{ postId?: ID; messageId?: ID } | undefined> | { postId?: ID; messageId?: ID } | undefined; onReplyToMessage: (payload: { title: string; body: string; sourceMessageId: ID; sourceMessageText: string; sourceMessageAuthor: string }) => Promise<void> | void; onOpenSideNote: (noteId: ID) => void; onResolveSideNote: (noteId: ID) => Promise<void> | void; onOpenMedia?: (media: { url: string; thumbUrl?: string; type: 'image' | 'video' }, parentKind: 'post' | 'sidenote', parentId: ID, caption?: string) => void; onUndoPublish?: (postId: any, messageId?: any) => Promise<void> | void; onUnsendMessage?: (messageId: ID, removeFromFeed?: boolean) => Promise<void> | void; onAddPerson?: () => void; onRemoveMember?: (memberId: string, memberName: string) => Promise<void> | void; currentUser: User; sideNotes?: SideNote[]; members: MemberWithRole[]; friendIds: string[]; highlightedMessageId?: ID | null; onClearHighlightedMessage?: () => void }) {
   const [text, setText] = useState('')
   const [postTitle, setPostTitle] = useState('')
   const [undoInfo, setUndoInfo] = useState<{ postId: any; messageId: any } | null>(null)
   const [pendingUnsend, setPendingUnsend] = useState<{ id: ID; feedPostId?: ID } | null>(null)
-  const [media, setMedia] = useState<{ type: 'image' | 'video'; url: string; thumbUrl?: string }[]>([])
-  const [uploading, setUploading] = useState(false)
+  const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([])
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [showMembersMenu, setShowMembersMenu] = useState(false)
   const [membersMenuMessage, setMembersMenuMessage] = useState<string | null>(null)
@@ -20,6 +29,7 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
   const [replyBody, setReplyBody] = useState('')
   const membersMenuRef = useRef<HTMLDivElement | null>(null)
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const pendingUploadsRef = useRef<PendingUpload[]>([])
 
   useEffect(() => {
     if (!showMembersMenu) return
@@ -66,66 +76,97 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
     return `${trimmed.slice(0, maxLength - 1).trimEnd()}…`
   }
 
-  const resizeImageCanvas = (dataUrl: string): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const img = new Image()
-      img.onload = () => {
-        const canvas = document.createElement('canvas')
-        const maxDim = 1080
-        let width = img.width
-        let height = img.height
-        if (width > maxDim || height > maxDim) {
-          const ratio = Math.min(maxDim / width, maxDim / height)
-          width = Math.round(width * ratio)
-          height = Math.round(height * ratio)
-        }
-        canvas.width = width
-        canvas.height = height
-        const ctx = canvas.getContext('2d')
-        if (!ctx) return reject(new Error('Failed to get canvas context'))
-        ctx.drawImage(img, 0, 0, width, height)
-        resolve(canvas.toDataURL('image/jpeg', 0.85))
-      }
-      img.onerror = () => reject(new Error('Failed to load image'))
-      img.src = dataUrl
-    })
-  }
+  const isUploading = pendingUploads.some(item => item.uploading)
 
-  const filesToLocalMedia = async (files: FileList) => {
-    const loaded: { type: 'image' | 'video'; url: string; thumbUrl?: string }[] = []
-    const readers = Array.from(files).map(file => {
-      return new Promise<{ type: 'image' | 'video'; url: string; thumbUrl?: string }>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = async () => {
-          const url = reader.result as string
-          const isImage = file.type.startsWith('image/')
-          if (isImage) {
-            try {
-              const resized = await resizeImageCanvas(url)
-              resolve({ type: 'image', url: resized, thumbUrl: resized })
-            } catch (err) {
-              reject(err)
-            }
-          } else {
-            resolve({ type: 'video', url, thumbUrl: undefined })
+  const uploadProgressValue = pendingUploads.length === 0
+    ? 0
+    : pendingUploads.reduce((sum, item) => sum + item.progress, 0) / pendingUploads.length
+
+  useEffect(() => {
+    pendingUploadsRef.current = pendingUploads
+  }, [pendingUploads])
+
+  useEffect(() => {
+    return () => {
+      pendingUploadsRef.current.forEach(item => URL.revokeObjectURL(item.previewUrl))
+    }
+  }, [])
+
+  const addFilesToUploads = async (files: File[]) => {
+    for (const file of files) {
+      try {
+        validateImageFile(file)
+      } catch (error) {
+        setUploadError(error instanceof Error ? error.message : 'Invalid image file.')
+        continue
+      }
+
+      const uploadId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      const previewUrl = URL.createObjectURL(file)
+
+      setPendingUploads(prev => [...prev, {
+        id: uploadId,
+        previewUrl,
+        uploading: true,
+        progress: 0
+      }])
+
+      try {
+        const uploaded = await uploadImageToUserPath(file, progress => {
+          setPendingUploads(prev => prev.map(item => item.id === uploadId ? { ...item, progress } : item))
+        })
+
+        setPendingUploads(prev => prev.map(item => item.id === uploadId ? {
+          ...item,
+          uploading: false,
+          progress: 100,
+          uploaded: {
+            type: 'image',
+            url: uploaded.imageUrl,
+            thumbUrl: uploaded.imageUrl,
+            imagePath: uploaded.imagePath,
+            imageWidth: uploaded.imageWidth,
+            imageHeight: uploaded.imageHeight,
+            imageMimeType: uploaded.imageMimeType
           }
-        }
-        reader.onerror = () => reject(reader.error)
-        reader.readAsDataURL(file)
-      })
-    })
-    return Promise.all(readers)
+        } : item))
+      } catch (error) {
+        setPendingUploads(prev => prev.map(item => item.id === uploadId ? {
+          ...item,
+          uploading: false,
+          error: error instanceof Error ? error.message : 'Upload failed.'
+        } : item))
+        setUploadError(error instanceof Error ? error.message : 'Upload failed.')
+      }
+    }
   }
 
   const sendChat = async () => {
+    if (isUploading) {
+      setUploadError('Please wait for uploads to finish before sending.')
+      return
+    }
+
+    const failedUpload = pendingUploads.find(item => item.error)
+    if (failedUpload) {
+      setUploadError('Remove failed uploads before sending.')
+      return
+    }
+
+    const media = pendingUploads
+      .map(item => item.uploaded)
+      .filter((item): item is MediaAttachment => Boolean(item))
+
     const result = await onSend(text, media.length > 0 ? media : undefined, postTitle)
     if (result && result.postId) {
       setUndoInfo({ postId: result.postId, messageId: result.messageId })
       setTimeout(() => setUndoInfo(null), 6000)
     }
     setText('')
-    setMedia([])
+    pendingUploads.forEach(item => URL.revokeObjectURL(item.previewUrl))
+    setPendingUploads([])
     setPostTitle('')
+    setUploadError(null)
   }
 
   const unresolvedSideNotes = (sideNotes || []).filter(note => !(note.isResolved ?? note.resolved))
@@ -170,22 +211,22 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
   }
 
   return (
-    <section>
-      <header className="mb-4 flex items-center justify-between">
+    <section className="flex min-h-0 flex-col">
+      <header className="sticky top-0 z-20 mb-3 flex items-center justify-between gap-2 bg-[#07080b] py-2">
         <div>
-          <h2 className="text-3xl font-bold">Group Chat</h2>
+          <h2 className="text-2xl font-bold md:text-3xl">Group Chat</h2>
           <p className="text-sm text-slate-400">Fast messages. Create SideNotes from any message.</p>
         </div>
         <div ref={membersMenuRef} className="relative">
           <button
             onClick={() => setShowMembersMenu(prev => !prev)}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-[#0d1724] px-3 py-2 text-sm text-white hover:border-indigo-500 hover:bg-[#132031]"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-700 bg-[#0d1724] px-3 py-2 text-sm text-white hover:border-indigo-500 hover:bg-[#132031]"
           >
             Members
             <ChevronDown size={14} className={`transition-transform ${showMembersMenu ? 'rotate-180' : ''}`} />
           </button>
           {showMembersMenu && (
-            <div className="absolute right-0 top-full z-30 mt-2 w-64 overflow-hidden rounded-2xl border border-slate-700 bg-[#0b111b] shadow-2xl shadow-black/40">
+            <div className="absolute right-0 top-full z-30 mt-2 w-[min(18rem,92vw)] max-w-[92vw] overflow-hidden rounded-2xl border border-slate-700 bg-[#0b111b] shadow-2xl shadow-black/40">
               <div className="border-b border-slate-800 px-4 py-3 text-xs uppercase tracking-[0.2em] text-slate-500">Current Group</div>
               {canAddPeople && onAddPerson && (
                 <div className="border-b border-slate-800 p-2">
@@ -256,7 +297,7 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
         </div>
       </header>
 
-      <div className="mb-4 h-[60vh] overflow-auto p-3 space-y-3 bg-[#07101a] rounded-lg border border-slate-800">
+      <div className="mb-3 min-h-0 flex-1 overflow-y-auto rounded-lg border border-slate-800 bg-[#07101a] p-3 space-y-3">
         {messages.length === 0 && (
           <div className="rounded-lg border border-slate-800 bg-[#0b1521] px-3 py-4 text-center text-sm text-slate-400">
             No messages yet. Start the conversation.
@@ -278,12 +319,12 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
                   m.author[0]
                 )}
               </div>
-              <div className={`flex-1 flex flex-col ${isCurrentUser ? 'items-end text-right' : 'items-start'}`}>
+              <div className={`min-w-0 flex-1 flex flex-col ${isCurrentUser ? 'items-end text-right' : 'items-start'}`}>
                 <div className={`flex items-center justify-between text-sm text-slate-300 ${isCurrentUser ? 'flex-row-reverse' : ''}`}>
                   <strong>{m.author}</strong>
                   <span className="text-xs text-slate-500">{m.time}</span>
                 </div>
-                <p className={`mt-1 inline-block px-3 py-2 rounded-lg ${isCurrentUser ? 'bg-indigo-600' : 'bg-slate-800'}`}>{m.text}</p>
+                <p className={`mt-1 inline-block max-w-full whitespace-pre-wrap break-words rounded-lg px-3 py-2 ${isCurrentUser ? 'bg-indigo-600' : 'bg-slate-800'}`}>{m.text}</p>
                 {m.media && m.media.length > 0 && (
                   <div className={`mt-2 grid grid-cols-2 gap-2 w-full max-w-sm ${isCurrentUser ? 'ml-auto' : ''}`}>
                     {m.media.map((mm, idx) => (
@@ -311,7 +352,7 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
         })}
       </div>
 
-      <div className="mb-4 rounded-lg border border-slate-800 bg-[#07101a] p-3">
+      <div className="mb-3 rounded-lg border border-slate-800 bg-[#07101a] p-3">
         <div className="mb-2 flex items-center justify-between">
           <h3 className="text-sm font-semibold text-slate-200">Open SideNotes in Chat</h3>
           <span className="text-xs text-slate-500">{unresolvedSideNotes.length} open</span>
@@ -333,7 +374,7 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
                   </button>
                   <button
                     onClick={() => resolveFromChat(note.id)}
-                    className="rounded bg-emerald-700 px-2 py-1 text-xs text-white hover:bg-emerald-600"
+                    className="min-h-[44px] rounded bg-emerald-700 px-3 py-1 text-xs text-white hover:bg-emerald-600"
                   >
                     Resolve
                   </button>
@@ -344,47 +385,59 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
         )}
       </div>
 
+      <div className="sticky bottom-0 z-20 -mx-3 bg-[#07080b]/95 px-3 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-2 backdrop-blur supports-[backdrop-filter]:bg-[#07080b]/80 md:static md:m-0 md:bg-transparent md:p-0">
       <div className="mb-2">
         <label className="block text-sm mb-1">📎 Attach photos (optional)</label>
-        <input type="file" multiple accept="image/*,video/*" onChange={async e => {
+        <input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif" onChange={async e => {
           const files = e.currentTarget?.files
           if (!files || files.length === 0) return
-          setUploading(true)
           setUploadError(null)
           try {
-            const uploaded = await filesToLocalMedia(files)
-            setMedia(prev => [...prev, ...uploaded])
+            await addFilesToUploads(Array.from(files))
           } catch (err) {
             console.error('Upload failed', err)
             setUploadError(err instanceof Error ? err.message : 'Upload failed')
           } finally {
-            setUploading(false)
             if (e.currentTarget) e.currentTarget.value = ''
           }
-        }} className="w-full text-sm cursor-pointer" />
-        {media.length > 0 && (
+        }} className="w-full cursor-pointer text-base md:text-sm" />
+        {pendingUploads.length > 0 && (
           <div className="mt-2 grid grid-cols-3 gap-2">
-            {media.map((mItem, i) => (
-              <div key={i} className="relative">
-                {mItem.type === 'image' ? <img src={mItem.thumbUrl || mItem.url} className="w-full h-20 object-cover rounded" /> : <video src={mItem.url} className="w-full h-20 object-cover rounded" />}
-                <button onClick={() => setMedia(prev => prev.filter((_, idx) => idx !== i))} className="absolute top-1 right-1 bg-red-600 text-white px-2 py-1 rounded text-xs">✕</button>
+            {pendingUploads.map(item => (
+              <div key={item.id} className="relative">
+                <img src={item.previewUrl} className="h-20 w-full rounded object-cover" />
+                {item.uploading && (
+                  <div className="absolute inset-x-0 bottom-0 rounded-b bg-black/70 px-2 py-1 text-[10px] text-slate-200">
+                    Uploading {Math.round(item.progress)}%
+                  </div>
+                )}
+                {item.error && (
+                  <div className="absolute inset-x-0 bottom-0 rounded-b bg-red-900/80 px-2 py-1 text-[10px] text-red-100">
+                    {item.error}
+                  </div>
+                )}
+                <button onClick={() => {
+                  URL.revokeObjectURL(item.previewUrl)
+                  setPendingUploads(prev => prev.filter(upload => upload.id !== item.id))
+                }} className="absolute top-1 right-1 min-h-[44px] min-w-[44px] rounded bg-red-600 px-2 py-1 text-xs text-white">✕</button>
               </div>
             ))}
           </div>
         )}
-        {media.length > 0 && (
+        {pendingUploads.length > 0 && (
           <div className="mt-2">
             <label className="block text-sm mb-1">Post title (editable)</label>
-            <input value={postTitle} onChange={e => setPostTitle(e.target.value)} placeholder="Title for the SideFeed post" className="w-full p-2 bg-transparent border border-slate-700 rounded" />
+            <input value={postTitle} onChange={e => setPostTitle(e.target.value)} placeholder="Title for the SideFeed post" className="min-h-[44px] w-full rounded border border-slate-700 bg-transparent p-2 text-base md:text-sm" />
           </div>
         )}
         {uploadError && <div className="mt-2 text-sm text-red-400">{uploadError}</div>}
+        {isUploading && <div className="mt-2 text-sm text-slate-400">Uploading images... {Math.round(uploadProgressValue)}%</div>}
       </div>
 
-      <div className="flex gap-2">
-        <input value={text} onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), sendChat())} placeholder="Message the group" className="flex-1 p-3 bg-[#07111a] rounded-lg border border-slate-800" />
-        <button onClick={sendChat} className="bg-indigo-600 px-4 py-2 rounded-lg"><Send size={16} /></button>
-        {uploading && <span className="text-sm text-slate-400">Uploading…</span>}
+      <div className="flex flex-wrap gap-2 sm:flex-nowrap">
+        <input value={text} onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), sendChat())} placeholder="Message the group" className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-slate-800 bg-[#07111a] p-3 text-base md:text-sm" />
+        <button disabled={isUploading} onClick={sendChat} className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 disabled:cursor-not-allowed disabled:opacity-60"><Send size={16} /></button>
+      </div>
       </div>
       {undoInfo && (
         <div className="fixed bottom-6 right-6 z-50 bg-[#0b0c10] border border-slate-800 p-3 rounded shadow-lg flex items-center gap-3">

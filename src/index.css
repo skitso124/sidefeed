@@ -14,6 +14,44 @@
 
 body{@apply bg-[color:var(--bg)] text-white font-sans}
 
+html,
+body,
+#root {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+img,
+video,
+canvas {
+  max-width: 100%;
+}
+
+button,
+input,
+select,
+textarea {
+  touch-action: manipulation;
+}
+
+@media (max-width: 767px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+@keyframes sidebar-in {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+.sidebar-in {
+  animation: sidebar-in 260ms ease-out both;
+}
+
 /* small helpers */
 .container-max{max-width:980px}
 

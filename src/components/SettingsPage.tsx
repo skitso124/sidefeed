@@ -24,6 +24,7 @@ import SettingsCard from './settings/SettingsCard'
 import ToggleSwitch from './settings/ToggleSwitch'
 import type { AppearanceMode, FeedSort, UploadQuality } from '../types/settings'
 import type { NotificationPreferences } from '../services/firebase/notificationService'
+import { uploadImageToUserPath, validateImageFile } from '../services/firebase/storageService'
 
 const accentOptions = ['#7c3aed', '#06b6d4', '#22c55e', '#f97316', '#ef4444']
 
@@ -80,6 +81,11 @@ export default function SettingsPage({
     notify('Profile changes saved')
   }
 
+  const uploadImageAndGetAsset = async (file: File) => {
+    validateImageFile(file)
+    return uploadImageToUserPath(file)
+  }
+
   const sectionMatches = useMemo(() => {
     const terms = {
       profile: 'profile picture display name username bio',
@@ -131,16 +137,23 @@ export default function SettingsPage({
                 Upload picture
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
                   className="hidden"
-                  onChange={e => {
+                  onChange={async e => {
                     const file = e.currentTarget.files?.[0]
                     if (!file) return
-                    const reader = new FileReader()
-                    reader.onload = () => {
-                      setProfileDraft(prev => ({ ...prev, avatarUrl: reader.result as string }))
+                    const previewUrl = URL.createObjectURL(file)
+                    setProfileDraft(prev => ({ ...prev, avatarUrl: previewUrl }))
+                    try {
+                      const uploaded = await uploadImageAndGetAsset(file)
+                      setProfileDraft(prev => ({ ...prev, avatarUrl: uploaded.imageUrl }))
+                      notify('Profile picture uploaded')
+                    } catch (error) {
+                      notify(error instanceof Error ? error.message : 'Failed to upload profile picture')
+                    } finally {
+                      URL.revokeObjectURL(previewUrl)
+                      if (e.currentTarget) e.currentTarget.value = ''
                     }
-                    reader.readAsDataURL(file)
                   }}
                 />
               </label>
@@ -363,14 +376,26 @@ export default function SettingsPage({
                 />
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
                   className="w-full text-sm"
-                  onChange={e => {
+                  onChange={async e => {
                     const file = e.currentTarget.files?.[0]
                     if (!file) return
-                    const reader = new FileReader()
-                    reader.onload = () => updateGroup(currentGroup.id, { image: reader.result as string })
-                    reader.readAsDataURL(file)
+                    try {
+                      const uploaded = await uploadImageAndGetAsset(file)
+                      await updateGroup(currentGroup.id, {
+                        imageUrl: uploaded.imageUrl,
+                        imagePath: uploaded.imagePath,
+                        imageWidth: uploaded.imageWidth,
+                        imageHeight: uploaded.imageHeight,
+                        imageMimeType: uploaded.imageMimeType
+                      })
+                      notify('Group image updated')
+                    } catch (error) {
+                      notify(error instanceof Error ? error.message : 'Failed to upload group image')
+                    } finally {
+                      if (e.currentTarget) e.currentTarget.value = ''
+                    }
                   }}
                 />
                 <button

@@ -25,6 +25,11 @@ type CreateGroupPayload = {
   name: string
   description: string
   image?: string
+  imageUrl?: string
+  imagePath?: string
+  imageWidth?: number
+  imageHeight?: number
+  imageMimeType?: string
   inviteFriendIds?: string[]
 }
 
@@ -119,7 +124,12 @@ export function GroupProvider({ children }: { children: React.ReactNode }) {
         id: group.id,
         name: group.name,
         description: group.description || '',
-        image: group.image || '',
+        image: group.imageUrl || group.image || '',
+        imageUrl: group.imageUrl || '',
+        imagePath: group.imagePath || '',
+        imageWidth: group.imageWidth,
+        imageHeight: group.imageHeight,
+        imageMimeType: group.imageMimeType || '',
         ownerId: String(group.ownerId || adminId),
         adminId,
         memberIds: safeMemberIds,
@@ -145,8 +155,8 @@ export function GroupProvider({ children }: { children: React.ReactNode }) {
     groups,
     currentGroup,
     allUsers,
-    createGroup: async ({ name, description, image, inviteFriendIds }) => {
-      const created = await createFirestoreGroup({ name, description, image })
+    createGroup: async ({ name, description, image, imageUrl, imagePath, imageWidth, imageHeight, imageMimeType, inviteFriendIds }) => {
+      const created = await createFirestoreGroup({ name, description, image, imageUrl, imagePath, imageWidth, imageHeight, imageMimeType })
       if (inviteFriendIds && inviteFriendIds.length > 0) {
         await Promise.all(inviteFriendIds.map(friendId => addMemberToGroup(created.id, String(friendId), 'member').catch(() => undefined)))
       }
@@ -155,7 +165,12 @@ export function GroupProvider({ children }: { children: React.ReactNode }) {
         id: created.id,
         name: created.name,
         description: created.description || '',
-        image: created.image || '',
+        image: created.imageUrl || created.image || '',
+        imageUrl: created.imageUrl || '',
+        imagePath: created.imagePath || '',
+        imageWidth: created.imageWidth,
+        imageHeight: created.imageHeight,
+        imageMimeType: created.imageMimeType || '',
         ownerId: String(created.ownerId || created.adminId || ''),
         adminId: String(created.adminId || created.ownerId || ''),
         memberIds: dedupeIds(created.memberIds || [String(created.adminId || created.ownerId || '')]),
@@ -193,7 +208,11 @@ export function GroupProvider({ children }: { children: React.ReactNode }) {
       await updateFirestoreGroup(groupId, {
         name: patch.name,
         description: patch.description,
-        image: patch.image,
+        imageUrl: patch.imageUrl,
+        imagePath: patch.imagePath,
+        imageWidth: patch.imageWidth,
+        imageHeight: patch.imageHeight,
+        imageMimeType: patch.imageMimeType,
         inviteCode: patch.inviteCode
       })
     },

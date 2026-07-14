@@ -26,6 +26,11 @@ export type FirestoreGroup = {
   name: string
   description?: string
   image?: string
+  imageUrl?: string
+  imagePath?: string
+  imageWidth?: number
+  imageHeight?: number
+  imageMimeType?: string
   ownerId?: string
   adminId?: string
   memberIds: string[]
@@ -113,6 +118,11 @@ function normalizeGroup(docId: string, raw: Partial<FirestoreGroup>): FirestoreG
     name: raw.name || 'New Group',
     description: raw.description || '',
     image: raw.image || '',
+    imageUrl: raw.imageUrl || '',
+    imagePath: raw.imagePath || '',
+    imageWidth: typeof raw.imageWidth === 'number' ? raw.imageWidth : undefined,
+    imageHeight: typeof raw.imageHeight === 'number' ? raw.imageHeight : undefined,
+    imageMimeType: raw.imageMimeType || '',
     ownerId: raw.ownerId || adminId,
     adminId,
     memberIds,
@@ -158,7 +168,16 @@ async function getGroupsAdministeredByUser(uid: string) {
   })
 }
 
-export async function createGroup(payload: { name: string; description?: string; image?: string }) {
+export async function createGroup(payload: {
+  name: string
+  description?: string
+  image?: string
+  imageUrl?: string
+  imagePath?: string
+  imageWidth?: number
+  imageHeight?: number
+  imageMimeType?: string
+}) {
   const uid = requireUid()
   const groupRef = doc(groupsCol)
   const groupId = groupRef.id
@@ -168,6 +187,11 @@ export async function createGroup(payload: { name: string; description?: string;
     name: payload.name.trim() || 'New Group',
     description: payload.description?.trim() || '',
     image: payload.image || '',
+    imageUrl: payload.imageUrl || '',
+    imagePath: payload.imagePath || '',
+    imageWidth: payload.imageWidth,
+    imageHeight: payload.imageHeight,
+    imageMimeType: payload.imageMimeType || '',
     ownerId: uid,
     adminId: uid,
     memberIds: [uid],
@@ -185,7 +209,7 @@ export async function getOwnedGroupsForCurrentUser() {
   return getGroupsAdministeredByUser(uid)
 }
 
-export async function updateGroup(groupId: string, patch: Partial<Pick<FirestoreGroup, 'name' | 'description' | 'image' | 'inviteCode'>>) {
+export async function updateGroup(groupId: string, patch: Partial<Pick<FirestoreGroup, 'name' | 'description' | 'imageUrl' | 'imagePath' | 'imageWidth' | 'imageHeight' | 'imageMimeType' | 'inviteCode'>>) {
   const uid = requireUid()
   const groupRef = doc(db, 'groups', groupId)
   const snapshot = await getDoc(groupRef)
@@ -194,10 +218,14 @@ export async function updateGroup(groupId: string, patch: Partial<Pick<Firestore
   const group = normalizeGroup(snapshot.id, snapshot.data() as Partial<FirestoreGroup>)
   if (group.adminId !== uid) throw new GroupServiceError('not-group-admin', 'Only the group administrator can update group details.')
 
-  const updatePayload: Partial<Pick<FirestoreGroup, 'name' | 'description' | 'image' | 'inviteCode'>> = {}
+  const updatePayload: Partial<Pick<FirestoreGroup, 'name' | 'description' | 'imageUrl' | 'imagePath' | 'imageWidth' | 'imageHeight' | 'imageMimeType' | 'inviteCode'>> = {}
   if (typeof patch.name === 'string') updatePayload.name = patch.name
   if (typeof patch.description === 'string') updatePayload.description = patch.description
-  if (typeof patch.image === 'string') updatePayload.image = patch.image
+  if (typeof patch.imageUrl === 'string') updatePayload.imageUrl = patch.imageUrl
+  if (typeof patch.imagePath === 'string') updatePayload.imagePath = patch.imagePath
+  if (typeof patch.imageWidth === 'number') updatePayload.imageWidth = patch.imageWidth
+  if (typeof patch.imageHeight === 'number') updatePayload.imageHeight = patch.imageHeight
+  if (typeof patch.imageMimeType === 'string') updatePayload.imageMimeType = patch.imageMimeType
   if (typeof patch.inviteCode === 'string') updatePayload.inviteCode = patch.inviteCode
 
   await updateDoc(groupRef, {

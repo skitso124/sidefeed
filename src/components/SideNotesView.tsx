@@ -1,94 +1,119 @@
-import React, { useState } from 'react'
-import type { SideNote, ID } from '../types'
+import React, { useEffect, useRef, useState } from 'react'
+import type { SideNote, ID, MediaAttachment } from '../types'
 import SideNoteCard from './SideNoteCard'
+import { uploadImageToUserPath, validateImageFile } from '../services/firebase/storageService'
+
+type PendingUpload = {
+  id: string
+  previewUrl: string
+  uploading: boolean
+  progress: number
+  uploaded?: MediaAttachment
+  error?: string
+}
 
 export default function SideNotesView({ notes, onAdd, onComment, onToggleResolve, onTogglePin, onDelete, onOpenMedia, activeNoteId, onOpenSourceMessage }: { notes: SideNote[]; onAdd: (from: any) => Promise<void> | void; onComment: (id: any, text: string) => Promise<void> | void; onToggleResolve: (id: any) => Promise<void> | void; onTogglePin: (id: any) => Promise<void> | void; onDelete: (id: any) => Promise<void> | void; onOpenMedia?: (media: { url: string; thumbUrl?: string; type: 'image' | 'video' }, noteId: any, caption?: string) => void; activeNoteId?: ID | null; onOpenSourceMessage?: (messageId: ID) => void }) {
   const [title, setTitle] = useState('')
   const [resolvedExpanded, setResolvedExpanded] = useState(false)
-  const [media, setMedia] = useState<{ type: 'image' | 'video'; url: string; thumbUrl?: string }[]>([])
-  const [uploading, setUploading] = useState(false)
+  const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([])
+  const pendingUploadsRef = useRef<PendingUpload[]>([])
   const [uploadError, setUploadError] = useState<string | null>(null)
+  const isUploading = pendingUploads.some(item => item.uploading)
+  const uploadProgress = pendingUploads.length === 0
+    ? 0
+    : pendingUploads.reduce((sum, item) => sum + item.progress, 0) / pendingUploads.length
 
-  const resizeImageCanvas = (dataUrl: string): Promise<string> => {
-    return new Promise((resolve, reject) => {
-      const img = new Image()
-      img.onload = () => {
-        const canvas = document.createElement('canvas')
-        const maxDim = 1080
-        let width = img.width
-        let height = img.height
-        if (width > maxDim || height > maxDim) {
-          const ratio = Math.min(maxDim / width, maxDim / height)
-          width = Math.round(width * ratio)
-          height = Math.round(height * ratio)
-        }
-        canvas.width = width
-        canvas.height = height
-        const ctx = canvas.getContext('2d')
-        if (!ctx) return reject(new Error('Failed to get canvas context'))
-        ctx.drawImage(img, 0, 0, width, height)
-        resolve(canvas.toDataURL('image/jpeg', 0.85))
+  useEffect(() => {
+    pendingUploadsRef.current = pendingUploads
+  }, [pendingUploads])
+
+  useEffect(() => {
+    return () => {
+      pendingUploadsRef.current.forEach(item => URL.revokeObjectURL(item.previewUrl))
+    }
+  }, [])
+
+  const addFiles = async (files: File[]) => {
+    for (const file of files) {
+      try {
+        validateImageFile(file)
+      } catch (error) {
+        setUploadError(error instanceof Error ? error.message : 'Invalid image file.')
+        continue
       }
-      img.onerror = () => reject(new Error('Failed to load image'))
-      img.src = dataUrl
-    })
-  }
 
-  const toLocalMedia = async (files: FileList) => {
-    const loaded: { type: 'image' | 'video'; url: string; thumbUrl?: string }[] = []
-    for (const file of Array.from(files)) {
-      const isImage = file.type.startsWith('image/')
-      if (isImage) {
-        const reader = new FileReader()
-        await new Promise<void>((resolve, reject) => {
-          reader.onload = async () => {
-            try {
-              const url = reader.result as string
-              const resized = await resizeImageCanvas(url)
-              loaded.push({ type: 'image', url: resized, thumbUrl: resized })
-              resolve()
-            } catch (err) {
-              reject(err)
-            }
-          }
-          reader.onerror = () => reject(reader.error)
-          reader.readAsDataURL(file)
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+      const previewUrl = URL.createObjectURL(file)
+      setPendingUploads(prev => [...prev, { id, previewUrl, uploading: true, progress: 0 }])
+
+      try {
+        const uploaded = await uploadImageToUserPath(file, progress => {
+          setPendingUploads(prev => prev.map(item => item.id === id ? { ...item, progress } : item))
         })
-      } else {
-        const videoUrl = URL.createObjectURL(file)
-        loaded.push({ type: 'video', url: videoUrl, thumbUrl: undefined })
+        setPendingUploads(prev => prev.map(item => item.id === id ? {
+          ...item,
+          uploading: false,
+          progress: 100,
+          uploaded: {
+            type: 'image',
+            url: uploaded.imageUrl,
+            thumbUrl: uploaded.imageUrl,
+            imagePath: uploaded.imagePath,
+            imageWidth: uploaded.imageWidth,
+            imageHeight: uploaded.imageHeight,
+            imageMimeType: uploaded.imageMimeType
+          }
+        } : item))
+      } catch (error) {
+        setPendingUploads(prev => prev.map(item => item.id === id ? {
+          ...item,
+          uploading: false,
+          error: error instanceof Error ? error.message : 'Upload failed.'
+        } : item))
+        setUploadError(error instanceof Error ? error.message : 'Upload failed')
       }
     }
-    return loaded
   }
 
   const handleMediaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.currentTarget.files
     if (!files || files.length === 0) return
 
-    setUploading(true)
     setUploadError(null)
     try {
-      const uploaded = await toLocalMedia(files)
-      setMedia(prev => [...prev, ...uploaded])
+      await addFiles(Array.from(files))
     } catch (error) {
       console.error('Upload failed', error)
       setUploadError(error instanceof Error ? error.message : 'Upload failed')
     } finally {
-      setUploading(false)
       if (e.currentTarget) e.currentTarget.value = ''
     }
   }
 
-  const removeMedia = (index: number) => {
-    setMedia(prev => prev.filter((_, i) => i !== index))
+  const removeMedia = (id: string) => {
+    const target = pendingUploads.find(item => item.id === id)
+    if (target) URL.revokeObjectURL(target.previewUrl)
+    setPendingUploads(prev => prev.filter(item => item.id !== id))
   }
 
   const createNote = () => {
     if (!title.trim()) return
+    if (isUploading) {
+      setUploadError('Please wait for uploads to finish before creating the SideNote.')
+      return
+    }
+    const failedUpload = pendingUploads.find(item => item.error)
+    if (failedUpload) {
+      setUploadError('Remove failed uploads before creating the SideNote.')
+      return
+    }
+    const media = pendingUploads
+      .map(item => item.uploaded)
+      .filter((item): item is MediaAttachment => Boolean(item))
     onAdd({ title, media: media.length > 0 ? media : undefined })
     setTitle('')
-    setMedia([])
+    pendingUploads.forEach(item => URL.revokeObjectURL(item.previewUrl))
+    setPendingUploads([])
   }
 
   const pinnedNotes = notes.filter(n => n.pinned && !n.resolved)
@@ -108,32 +133,30 @@ export default function SideNotesView({ notes, onAdd, onComment, onToggleResolve
         <label className="block mb-2 text-sm">New SideNote title</label>
         <div className="flex gap-2">
           <input value={title} onChange={e => setTitle(e.target.value)} className="flex-1 p-2 bg-transparent border border-slate-700 rounded" placeholder="Title (e.g. Food Planning)" />
-          <button className="bg-indigo-600 px-4 rounded" onClick={createNote}>Create</button>
+          <button disabled={isUploading} className="bg-indigo-600 px-4 rounded disabled:cursor-not-allowed disabled:opacity-60" onClick={createNote}>Create</button>
         </div>
         <p className="text-sm text-slate-500 mt-2">Create a SideNote when something needs attention but should not interrupt the main chat.</p>
 
         {/* Media Upload */}
         <div className="mt-3">
-          <label className="block text-sm mb-2">📸 Add photos or videos (optional)</label>
-          <input type="file" multiple accept="image/*,video/*" onChange={handleMediaUpload} className="w-full text-sm cursor-pointer" />
+          <label className="block text-sm mb-2">📸 Add photos (optional)</label>
+          <input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif" onChange={handleMediaUpload} className="w-full text-sm cursor-pointer" />
         </div>
 
         {/* Media Preview */}
-        {media.length > 0 && (
+        {pendingUploads.length > 0 && (
           <div className="mt-3 grid grid-cols-2 gap-2 bg-slate-900 p-2 rounded">
-            {media.map((m, i) => (
-              <div key={i} className="relative group">
-                {m.type === 'image' ? (
-                  <img src={m.thumbUrl || m.url} alt="preview" className="w-full h-24 object-cover rounded bg-slate-800" />
-                ) : (
-                  <video src={m.url} className="w-full h-24 object-cover rounded bg-slate-800" />
-                )}
-                <button onClick={() => removeMedia(i)} className="absolute top-1 right-1 bg-red-600 text-white px-2 py-1 rounded text-xs opacity-0 group-hover:opacity-100">✕</button>
+            {pendingUploads.map(item => (
+              <div key={item.id} className="relative group">
+                <img src={item.previewUrl} alt="preview" className="w-full h-24 object-cover rounded bg-slate-800" />
+                {item.uploading && <div className="absolute inset-x-0 bottom-0 rounded-b bg-black/70 px-2 py-1 text-[10px] text-slate-100">Uploading {Math.round(item.progress)}%</div>}
+                {item.error && <div className="absolute inset-x-0 bottom-0 rounded-b bg-red-900/80 px-2 py-1 text-[10px] text-red-100">{item.error}</div>}
+                <button onClick={() => removeMedia(item.id)} className="absolute top-1 right-1 bg-red-600 text-white px-2 py-1 rounded text-xs opacity-0 group-hover:opacity-100">✕</button>
               </div>
             ))}
           </div>
         )}
-        {uploading && <p className="text-sm text-slate-400 mt-2">Uploading media…</p>}
+        {isUploading && <p className="text-sm text-slate-400 mt-2">Uploading media... {Math.round(uploadProgress)}%</p>}
         {uploadError && <p className="text-sm text-red-400 mt-2">{uploadError}</p>}
       </div>
 
