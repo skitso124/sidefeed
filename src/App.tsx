@@ -808,8 +808,10 @@ function AppContent() {
     )
   }
 
+  const isChatActive = active === 'chat'
+
   return (
-    <div className="flex min-h-screen max-w-full overflow-x-hidden bg-[#07080b] text-white">
+    <div className={`flex max-w-full overflow-x-hidden bg-[#07080b] text-white ${isChatActive ? 'h-[100dvh] overflow-y-hidden' : 'min-h-screen'}`}>
       <div className="hidden md:block">
         {!isDesktopSidebarCollapsed && (
           <React.Suspense fallback={<aside className="w-72 border-r border-slate-800 bg-[#0f1720]" />}>
@@ -864,8 +866,8 @@ function AppContent() {
         </div>
       )}
 
-      <main className="min-w-0 w-full max-w-full flex-1 px-3 pb-4 pt-4 sm:px-4 md:container md:mx-auto md:p-6">
-        <header className="mb-6 flex flex-wrap items-start justify-between gap-3 md:gap-4">
+      <main className={`min-w-0 w-full max-w-full flex-1 px-3 pb-4 pt-4 sm:px-4 md:container md:mx-auto md:p-6 ${isChatActive ? 'flex min-h-0 flex-col overflow-hidden' : ''}`}>
+        <header className={`mb-6 flex flex-wrap items-start justify-between gap-3 md:gap-4 ${isChatActive ? 'shrink-0' : ''}`}>
           <div className="flex min-w-0 items-center gap-3 md:gap-4">
             <button
               ref={mobileMenuButtonRef}

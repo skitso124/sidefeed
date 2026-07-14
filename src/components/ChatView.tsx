@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChatMessage, User, ID, SideNote, MediaAttachment } from '../types'
-import { ChevronDown, Send, UserPlus } from 'lucide-react'
+import { ChevronDown, Paperclip, Send, UserPlus } from 'lucide-react'
 import { uploadImageToUserPath, validateImageFile } from '../services/firebase/storageService'
 
 type MemberWithRole = User & { groupRole: 'owner' | 'admin' | 'member' }
@@ -30,6 +30,12 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
   const membersMenuRef = useRef<HTMLDivElement | null>(null)
   const messageRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const pendingUploadsRef = useRef<PendingUpload[]>([])
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const messageInputRef = useRef<HTMLTextAreaElement | null>(null)
+  const messageCountRef = useRef(0)
+  const isNearBottomRef = useRef(true)
+  const [keyboardInset, setKeyboardInset] = useState(0)
 
   useEffect(() => {
     if (!showMembersMenu) return
@@ -69,6 +75,78 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
 
     return () => window.clearTimeout(timeoutId)
   }, [highlightedMessageId, onClearHighlightedMessage])
+
+  const resizeMessageInput = useCallback(() => {
+    const textarea = messageInputRef.current
+    if (!textarea) return
+
+    textarea.style.height = '0px'
+    const computed = window.getComputedStyle(textarea)
+    const lineHeight = Number.parseFloat(computed.lineHeight) || 20
+    const maxHeight = Math.round(lineHeight * 5 + 20)
+    const nextHeight = Math.min(textarea.scrollHeight, maxHeight)
+    textarea.style.height = `${nextHeight}px`
+    textarea.style.overflowY = textarea.scrollHeight > maxHeight ? 'auto' : 'hidden'
+  }, [])
+
+  const scrollToLatest = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const container = messagesContainerRef.current
+    if (!container) return
+    container.scrollTo({ top: container.scrollHeight, behavior })
+  }, [])
+
+  useEffect(() => {
+    resizeMessageInput()
+  }, [text, resizeMessageInput])
+
+  useEffect(() => {
+    const container = messagesContainerRef.current
+    if (!container) return
+
+    const onScroll = () => {
+      const remaining = container.scrollHeight - container.scrollTop - container.clientHeight
+      isNearBottomRef.current = remaining < 140
+    }
+
+    onScroll()
+    container.addEventListener('scroll', onScroll, { passive: true })
+    return () => container.removeEventListener('scroll', onScroll)
+  }, [])
+
+  useEffect(() => {
+    scrollToLatest('auto')
+    messageCountRef.current = messages.length
+  }, [])
+
+  useEffect(() => {
+    const previousCount = messageCountRef.current
+    const hasNewMessages = messages.length > previousCount
+
+    if (hasNewMessages && isNearBottomRef.current) {
+      scrollToLatest(previousCount === 0 ? 'auto' : 'smooth')
+    }
+
+    messageCountRef.current = messages.length
+  }, [messages.length, scrollToLatest])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.visualViewport) return
+    const visualViewport = window.visualViewport
+
+    const updateKeyboardInset = () => {
+      const inset = Math.max(0, window.innerHeight - visualViewport.height - visualViewport.offsetTop)
+      setKeyboardInset(inset)
+    }
+
+    updateKeyboardInset()
+    visualViewport.addEventListener('resize', updateKeyboardInset)
+    visualViewport.addEventListener('scroll', updateKeyboardInset)
+
+    return () => {
+      visualViewport.removeEventListener('resize', updateKeyboardInset)
+      visualViewport.removeEventListener('scroll', updateKeyboardInset)
+    }
+  }, [])
 
   const truncateMessage = (message: string, maxLength = 60) => {
     const trimmed = message.trim().replace(/\s+/g, ' ')
@@ -157,6 +235,7 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
       .map(item => item.uploaded)
       .filter((item): item is MediaAttachment => Boolean(item))
 
+    isNearBottomRef.current = true
     const result = await onSend(text, media.length > 0 ? media : undefined, postTitle)
     if (result && result.postId) {
       setUndoInfo({ postId: result.postId, messageId: result.messageId })
@@ -167,6 +246,7 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
     setPendingUploads([])
     setPostTitle('')
     setUploadError(null)
+    scrollToLatest('smooth')
   }
 
   const unresolvedSideNotes = (sideNotes || []).filter(note => !(note.isResolved ?? note.resolved))
@@ -211,7 +291,7 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
   }
 
   return (
-    <section className="flex min-h-0 flex-col">
+    <section className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <header className="sticky top-0 z-20 mb-3 flex items-center justify-between gap-2 bg-[#07080b] py-2">
         <div>
           <h2 className="text-2xl font-bold md:text-3xl">Group Chat</h2>
@@ -297,7 +377,42 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
         </div>
       </header>
 
-      <div className="mb-3 min-h-0 flex-1 overflow-y-auto rounded-lg border border-slate-800 bg-[#07101a] p-3 space-y-3">
+      <div
+        ref={messagesContainerRef}
+        className="mb-3 min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-lg border border-slate-800 bg-[#07101a] p-3"
+      >
+        <div className="space-y-3 pb-2">
+          {unresolvedSideNotes.length > 0 && (
+            <div className="rounded-lg border border-slate-800 bg-[#07101a] p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-200">Open SideNotes in Chat</h3>
+                <span className="text-xs text-slate-500">{unresolvedSideNotes.length} open</span>
+              </div>
+              <div className="space-y-2">
+                {unresolvedSideNotes.map(note => {
+                  const closing = closingSideNoteIds.includes(note.id)
+                  return (
+                    <div
+                      key={note.id}
+                      className={`flex items-center justify-between rounded-lg border border-slate-800 bg-[#0d1724] px-3 py-2 transition-all duration-200 ${closing ? 'opacity-0 scale-[0.98]' : 'opacity-100 scale-100'}`}
+                    >
+                      <button onClick={() => onOpenSideNote(note.id)} className="min-w-0 text-left">
+                        <div className="truncate text-sm font-medium text-slate-100">{note.title}</div>
+                        <div className="truncate text-xs text-slate-500">{note.createdBy}</div>
+                      </button>
+                      <button
+                        onClick={() => resolveFromChat(note.id)}
+                        className="min-h-[44px] rounded bg-emerald-700 px-3 py-1 text-xs text-white hover:bg-emerald-600"
+                      >
+                        Resolve
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
         {messages.length === 0 && (
           <div className="rounded-lg border border-slate-800 bg-[#0b1521] px-3 py-4 text-center text-sm text-slate-400">
             No messages yet. Start the conversation.
@@ -350,94 +465,94 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
             </div>
           )
         })}
-      </div>
-
-      <div className="mb-3 rounded-lg border border-slate-800 bg-[#07101a] p-3">
-        <div className="mb-2 flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-200">Open SideNotes in Chat</h3>
-          <span className="text-xs text-slate-500">{unresolvedSideNotes.length} open</span>
         </div>
-        {unresolvedSideNotes.length === 0 ? (
-          <div className="text-sm text-slate-500">All SideNotes are resolved.</div>
-        ) : (
-          <div className="space-y-2">
-            {unresolvedSideNotes.map(note => {
-              const closing = closingSideNoteIds.includes(note.id)
-              return (
-                <div
-                  key={note.id}
-                  className={`flex items-center justify-between rounded-lg border border-slate-800 bg-[#0d1724] px-3 py-2 transition-all duration-200 ${closing ? 'opacity-0 scale-[0.98]' : 'opacity-100 scale-100'}`}
-                >
-                  <button onClick={() => onOpenSideNote(note.id)} className="min-w-0 text-left">
-                    <div className="truncate text-sm font-medium text-slate-100">{note.title}</div>
-                    <div className="truncate text-xs text-slate-500">{note.createdBy}</div>
-                  </button>
-                  <button
-                    onClick={() => resolveFromChat(note.id)}
-                    className="min-h-[44px] rounded bg-emerald-700 px-3 py-1 text-xs text-white hover:bg-emerald-600"
-                  >
-                    Resolve
-                  </button>
-                </div>
-              )
-            })}
-          </div>
-        )}
       </div>
 
-      <div className="sticky bottom-0 z-20 -mx-3 bg-[#07080b]/95 px-3 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-2 backdrop-blur supports-[backdrop-filter]:bg-[#07080b]/80 md:static md:m-0 md:bg-transparent md:p-0">
-      <div className="mb-2">
-        <label className="block text-sm mb-1">📎 Attach photos (optional)</label>
-        <input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif" onChange={async e => {
-          const files = e.currentTarget?.files
-          if (!files || files.length === 0) return
-          setUploadError(null)
-          try {
-            await addFilesToUploads(Array.from(files))
-          } catch (err) {
-            console.error('Upload failed', err)
-            setUploadError(err instanceof Error ? err.message : 'Upload failed')
-          } finally {
-            if (e.currentTarget) e.currentTarget.value = ''
-          }
-        }} className="w-full cursor-pointer text-base md:text-sm" />
+      <div
+        className="sticky bottom-0 z-20 -mx-3 bg-[#07080b]/95 px-3 pt-2 backdrop-blur supports-[backdrop-filter]:bg-[#07080b]/80 md:m-0 md:rounded-lg md:border md:border-slate-800 md:bg-[#07101a]"
+        style={{ paddingBottom: `calc(env(safe-area-inset-bottom) + ${8 + keyboardInset}px)` }}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept="image/jpeg,image/png,image/webp,image/gif"
+          className="hidden"
+          onChange={async e => {
+            const files = e.currentTarget?.files
+            if (!files || files.length === 0) return
+            setUploadError(null)
+            try {
+              await addFilesToUploads(Array.from(files))
+            } catch (err) {
+              console.error('Upload failed', err)
+              setUploadError(err instanceof Error ? err.message : 'Upload failed')
+            } finally {
+              if (e.currentTarget) e.currentTarget.value = ''
+            }
+          }}
+        />
+
         {pendingUploads.length > 0 && (
-          <div className="mt-2 grid grid-cols-3 gap-2">
-            {pendingUploads.map(item => (
-              <div key={item.id} className="relative">
-                <img src={item.previewUrl} className="h-20 w-full rounded object-cover" />
-                {item.uploading && (
-                  <div className="absolute inset-x-0 bottom-0 rounded-b bg-black/70 px-2 py-1 text-[10px] text-slate-200">
-                    Uploading {Math.round(item.progress)}%
-                  </div>
-                )}
-                {item.error && (
-                  <div className="absolute inset-x-0 bottom-0 rounded-b bg-red-900/80 px-2 py-1 text-[10px] text-red-100">
-                    {item.error}
-                  </div>
-                )}
-                <button onClick={() => {
-                  URL.revokeObjectURL(item.previewUrl)
-                  setPendingUploads(prev => prev.filter(upload => upload.id !== item.id))
-                }} className="absolute top-1 right-1 min-h-[44px] min-w-[44px] rounded bg-red-600 px-2 py-1 text-xs text-white">✕</button>
-              </div>
-            ))}
+          <div className="mb-2 max-h-28 overflow-y-auto">
+            <div className="grid grid-cols-3 gap-2">
+              {pendingUploads.map(item => (
+                <div key={item.id} className="relative">
+                  <img src={item.previewUrl} className="h-20 w-full rounded object-cover" alt="upload-preview" />
+                  {item.uploading && (
+                    <div className="absolute inset-x-0 bottom-0 rounded-b bg-black/70 px-2 py-1 text-[10px] text-slate-200">
+                      Uploading {Math.round(item.progress)}%
+                    </div>
+                  )}
+                  {item.error && (
+                    <div className="absolute inset-x-0 bottom-0 rounded-b bg-red-900/80 px-2 py-1 text-[10px] text-red-100">
+                      {item.error}
+                    </div>
+                  )}
+                  <button onClick={() => {
+                    URL.revokeObjectURL(item.previewUrl)
+                    setPendingUploads(prev => prev.filter(upload => upload.id !== item.id))
+                  }} className="absolute top-1 right-1 min-h-[44px] min-w-[44px] rounded bg-red-600 px-2 py-1 text-xs text-white">✕</button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
+
         {pendingUploads.length > 0 && (
-          <div className="mt-2">
+          <div className="mb-2">
             <label className="block text-sm mb-1">Post title (editable)</label>
             <input value={postTitle} onChange={e => setPostTitle(e.target.value)} placeholder="Title for the SideFeed post" className="min-h-[44px] w-full rounded border border-slate-700 bg-transparent p-2 text-base md:text-sm" />
           </div>
         )}
-        {uploadError && <div className="mt-2 text-sm text-red-400">{uploadError}</div>}
-        {isUploading && <div className="mt-2 text-sm text-slate-400">Uploading images... {Math.round(uploadProgressValue)}%</div>}
-      </div>
+        {uploadError && <div className="mb-2 text-sm text-red-400">{uploadError}</div>}
+        {isUploading && <div className="mb-2 text-sm text-slate-400">Uploading images... {Math.round(uploadProgressValue)}%</div>}
 
-      <div className="flex flex-wrap gap-2 sm:flex-nowrap">
-        <input value={text} onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && (e.preventDefault(), sendChat())} placeholder="Message the group" className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-slate-800 bg-[#07111a] p-3 text-base md:text-sm" />
-        <button disabled={isUploading} onClick={sendChat} className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 disabled:cursor-not-allowed disabled:opacity-60"><Send size={16} /></button>
-      </div>
+        <div className="flex items-end gap-2">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-700 bg-[#07111a] px-3 text-slate-200 hover:border-indigo-500"
+            aria-label="Attach photos"
+          >
+            <Paperclip size={16} />
+          </button>
+          <textarea
+            ref={messageInputRef}
+            value={text}
+            onChange={e => setText(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                sendChat()
+              }
+            }}
+            rows={1}
+            placeholder="Message the group"
+            className="min-h-[44px] max-h-[160px] min-w-0 flex-1 resize-none rounded-lg border border-slate-800 bg-[#07111a] p-3 text-base md:text-sm"
+          />
+          <button disabled={isUploading} onClick={sendChat} className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg bg-indigo-600 px-4 py-2 disabled:cursor-not-allowed disabled:opacity-60" aria-label="Send message"><Send size={16} /></button>
+        </div>
       </div>
       {undoInfo && (
         <div className="fixed bottom-6 right-6 z-50 bg-[#0b0c10] border border-slate-800 p-3 rounded shadow-lg flex items-center gap-3">
