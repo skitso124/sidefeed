@@ -382,37 +382,6 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
         className="mb-3 min-h-0 flex-1 overflow-y-auto overflow-x-hidden rounded-lg border border-slate-800 bg-[#07101a] p-3"
       >
         <div className="space-y-3 pb-2">
-          {unresolvedSideNotes.length > 0 && (
-            <div className="rounded-lg border border-slate-800 bg-[#07101a] p-3">
-              <div className="mb-2 flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-slate-200">Open SideNotes in Chat</h3>
-                <span className="text-xs text-slate-500">{unresolvedSideNotes.length} open</span>
-              </div>
-              <div className="space-y-2">
-                {unresolvedSideNotes.map(note => {
-                  const closing = closingSideNoteIds.includes(note.id)
-                  return (
-                    <div
-                      key={note.id}
-                      className={`flex items-center justify-between rounded-lg border border-slate-800 bg-[#0d1724] px-3 py-2 transition-all duration-200 ${closing ? 'opacity-0 scale-[0.98]' : 'opacity-100 scale-100'}`}
-                    >
-                      <button onClick={() => onOpenSideNote(note.id)} className="min-w-0 text-left">
-                        <div className="truncate text-sm font-medium text-slate-100">{note.title}</div>
-                        <div className="truncate text-xs text-slate-500">{note.createdBy}</div>
-                      </button>
-                      <button
-                        onClick={() => resolveFromChat(note.id)}
-                        className="min-h-[44px] rounded bg-emerald-700 px-3 py-1 text-xs text-white hover:bg-emerald-600"
-                      >
-                        Resolve
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-
         {messages.length === 0 && (
           <div className="rounded-lg border border-slate-800 bg-[#0b1521] px-3 py-4 text-center text-sm text-slate-400">
             No messages yet. Start the conversation.
@@ -465,6 +434,37 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
             </div>
           )
         })}
+
+          {unresolvedSideNotes.length > 0 && (
+            <div className="rounded-lg border border-slate-800 bg-[#07101a] p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-200">Open SideNotes in Chat</h3>
+                <span className="text-xs text-slate-500">{unresolvedSideNotes.length} open</span>
+              </div>
+              <div className="space-y-2">
+                {unresolvedSideNotes.map(note => {
+                  const closing = closingSideNoteIds.includes(note.id)
+                  return (
+                    <div
+                      key={note.id}
+                      className={`flex items-center justify-between rounded-lg border border-slate-800 bg-[#0d1724] px-3 py-2 transition-all duration-200 ${closing ? 'opacity-0 scale-[0.98]' : 'opacity-100 scale-100'}`}
+                    >
+                      <button onClick={() => onOpenSideNote(note.id)} className="min-w-0 text-left">
+                        <div className="truncate text-sm font-medium text-slate-100">{note.title}</div>
+                        <div className="truncate text-xs text-slate-500">{note.createdBy}</div>
+                      </button>
+                      <button
+                        onClick={() => resolveFromChat(note.id)}
+                        className="min-h-[44px] rounded bg-emerald-700 px-3 py-1 text-xs text-white hover:bg-emerald-600"
+                      >
+                        Resolve
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
