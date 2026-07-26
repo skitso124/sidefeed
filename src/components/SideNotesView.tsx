@@ -15,8 +15,11 @@ type PendingUpload = {
 export default function SideNotesView({ notes, onAdd, onComment, onToggleResolve, onTogglePin, onDelete, onOpenMedia, activeNoteId, onOpenSourceMessage }: { notes: SideNote[]; onAdd: (from: any) => Promise<void> | void; onComment: (id: any, text: string) => Promise<void> | void; onToggleResolve: (id: any) => Promise<void> | void; onTogglePin: (id: any) => Promise<void> | void; onDelete: (id: any) => Promise<void> | void; onOpenMedia?: (media: { url: string; thumbUrl?: string; type: 'image' | 'video' }, noteId: any, caption?: string) => void; activeNoteId?: ID | null; onOpenSourceMessage?: (messageId: ID) => void }) {
   const [title, setTitle] = useState('')
   const [resolvedExpanded, setResolvedExpanded] = useState(false)
+  const [highlightedNoteId, setHighlightedNoteId] = useState<string | null>(null)
   const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([])
   const pendingUploadsRef = useRef<PendingUpload[]>([])
+  const noteRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const highlightTimeoutRef = useRef<number | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const isUploading = pendingUploads.some(item => item.uploading)
   const uploadProgress = pendingUploads.length === 0
@@ -30,8 +33,37 @@ export default function SideNotesView({ notes, onAdd, onComment, onToggleResolve
   useEffect(() => {
     return () => {
       pendingUploadsRef.current.forEach(item => URL.revokeObjectURL(item.previewUrl))
+      if (highlightTimeoutRef.current) {
+        window.clearTimeout(highlightTimeoutRef.current)
+      }
     }
   }, [])
+
+  useEffect(() => {
+    if (!activeNoteId) return
+    const activeKey = String(activeNoteId)
+    const target = notes.find(note => String(note.id) === activeKey)
+    if (!target) return
+
+    if (target.resolved || target.isResolved) {
+      setResolvedExpanded(true)
+    }
+
+    const raf = window.requestAnimationFrame(() => {
+      const node = noteRefs.current[activeKey]
+      if (!node) return
+      node.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      setHighlightedNoteId(activeKey)
+      if (highlightTimeoutRef.current) {
+        window.clearTimeout(highlightTimeoutRef.current)
+      }
+      highlightTimeoutRef.current = window.setTimeout(() => {
+        setHighlightedNoteId(current => (current === activeKey ? null : current))
+      }, 2200)
+    })
+
+    return () => window.cancelAnimationFrame(raf)
+  }, [activeNoteId, notes])
 
   const addFiles = async (files: File[]) => {
     for (const file of files) {
@@ -165,7 +197,15 @@ export default function SideNotesView({ notes, onAdd, onComment, onToggleResolve
         <div className="mb-6">
           <h3 className="text-xl font-semibold mb-3 text-yellow-400">📌 Pinned</h3>
           <div className="grid gap-4">
-            {pinnedNotes.map(n => <SideNoteCard key={n.id} note={n} onComment={onComment} onToggleResolve={onToggleResolve} onTogglePin={onTogglePin} onOpenMedia={(m) => onOpenMedia && onOpenMedia(m, n.id, n.title)} onOpenSourceMessage={onOpenSourceMessage} />)}
+            {pinnedNotes.map(n => (
+              <div
+                key={n.id}
+                ref={node => { noteRefs.current[String(n.id)] = node }}
+                className={highlightedNoteId === String(n.id) ? 'rounded-2xl ring-2 ring-indigo-400/70' : ''}
+              >
+                <SideNoteCard note={n} onComment={onComment} onToggleResolve={onToggleResolve} onTogglePin={onTogglePin} onOpenMedia={(m) => onOpenMedia && onOpenMedia(m, n.id, n.title)} onOpenSourceMessage={onOpenSourceMessage} />
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -174,7 +214,15 @@ export default function SideNotesView({ notes, onAdd, onComment, onToggleResolve
       <div className="mb-6">
         <h3 className="text-xl font-semibold mb-3 text-blue-400">📋 Open</h3>
         <div className="grid gap-4">
-          {openNotes.length === 0 ? <p className="text-slate-500">No open SideNotes</p> : openNotes.map(n => <SideNoteCard key={n.id} note={n} onComment={onComment} onToggleResolve={onToggleResolve} onTogglePin={onTogglePin} onOpenMedia={(m) => onOpenMedia && onOpenMedia(m, n.id, n.title)} onOpenSourceMessage={onOpenSourceMessage} />)}
+          {openNotes.length === 0 ? <p className="text-slate-500">No open SideNotes</p> : openNotes.map(n => (
+            <div
+              key={n.id}
+              ref={node => { noteRefs.current[String(n.id)] = node }}
+              className={highlightedNoteId === String(n.id) ? 'rounded-2xl ring-2 ring-indigo-400/70' : ''}
+            >
+              <SideNoteCard note={n} onComment={onComment} onToggleResolve={onToggleResolve} onTogglePin={onTogglePin} onOpenMedia={(m) => onOpenMedia && onOpenMedia(m, n.id, n.title)} onOpenSourceMessage={onOpenSourceMessage} />
+            </div>
+          ))}
         </div>
       </div>
 
@@ -186,7 +234,15 @@ export default function SideNotesView({ notes, onAdd, onComment, onToggleResolve
         </button>
         {resolvedExpanded && (
           <div className="grid gap-4 pl-4 border-l-2 border-green-400/30">
-            {resolvedNotes.length === 0 ? <p className="text-slate-500">No resolved SideNotes</p> : resolvedNotes.map(n => <SideNoteCard key={n.id} note={n} onComment={onComment} onToggleResolve={onToggleResolve} onTogglePin={onTogglePin} onDelete={onDelete} onOpenMedia={(m) => onOpenMedia && onOpenMedia(m, n.id, n.title)} onOpenSourceMessage={onOpenSourceMessage} />)}
+            {resolvedNotes.length === 0 ? <p className="text-slate-500">No resolved SideNotes</p> : resolvedNotes.map(n => (
+              <div
+                key={n.id}
+                ref={node => { noteRefs.current[String(n.id)] = node }}
+                className={highlightedNoteId === String(n.id) ? 'rounded-2xl ring-2 ring-indigo-400/70' : ''}
+              >
+                <SideNoteCard note={n} onComment={onComment} onToggleResolve={onToggleResolve} onTogglePin={onTogglePin} onDelete={onDelete} onOpenMedia={(m) => onOpenMedia && onOpenMedia(m, n.id, n.title)} onOpenSourceMessage={onOpenSourceMessage} />
+              </div>
+            ))}
           </div>
         )}
       </div>

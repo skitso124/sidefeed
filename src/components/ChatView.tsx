@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import type { ChatMessage, User, ID, SideNote, MediaAttachment } from '../types'
+import type { ChatMessage, User, ID, MediaAttachment } from '../types'
 import { ChevronDown, Paperclip, Send, UserPlus } from 'lucide-react'
 import { uploadImageToUserPath, validateImageFile } from '../services/firebase/storageService'
 
@@ -14,7 +14,7 @@ type PendingUpload = {
   error?: string
 }
 
-export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSideNote, onResolveSideNote, onOpenMedia, onUndoPublish, onUnsendMessage, onAddPerson, onRemoveMember, currentUser, sideNotes, members, friendIds, highlightedMessageId, onClearHighlightedMessage }: { messages: ChatMessage[]; onSend: (text: string, media?: MediaAttachment[], title?: string) => Promise<{ postId?: ID; messageId?: ID } | undefined> | { postId?: ID; messageId?: ID } | undefined; onReplyToMessage: (payload: { title: string; body: string; sourceMessageId: ID; sourceMessageText: string; sourceMessageAuthor: string }) => Promise<void> | void; onOpenSideNote: (noteId: ID) => void; onResolveSideNote: (noteId: ID) => Promise<void> | void; onOpenMedia?: (media: { url: string; thumbUrl?: string; type: 'image' | 'video' }, parentKind: 'post' | 'sidenote', parentId: ID, caption?: string) => void; onUndoPublish?: (postId: any, messageId?: any) => Promise<void> | void; onUnsendMessage?: (messageId: ID, removeFromFeed?: boolean) => Promise<void> | void; onAddPerson?: () => void; onRemoveMember?: (memberId: string, memberName: string) => Promise<void> | void; currentUser: User; sideNotes?: SideNote[]; members: MemberWithRole[]; friendIds: string[]; highlightedMessageId?: ID | null; onClearHighlightedMessage?: () => void }) {
+export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSideNote, onOpenMedia, onUndoPublish, onUnsendMessage, onAddPerson, onRemoveMember, currentUser, sideNoteByMessageId, members, friendIds, highlightedMessageId, onClearHighlightedMessage }: { messages: ChatMessage[]; onSend: (text: string, media?: MediaAttachment[], title?: string) => Promise<{ postId?: ID; messageId?: ID } | undefined> | { postId?: ID; messageId?: ID } | undefined; onReplyToMessage: (payload: { title: string; body: string; sourceMessageId: ID; sourceMessageText: string; sourceMessageAuthor: string }) => Promise<void> | void; onOpenSideNote: (noteId: ID) => void; onOpenMedia?: (media: { url: string; thumbUrl?: string; type: 'image' | 'video' }, parentKind: 'post' | 'sidenote', parentId: ID, caption?: string) => void; onUndoPublish?: (postId: any, messageId?: any) => Promise<void> | void; onUnsendMessage?: (messageId: ID, removeFromFeed?: boolean) => Promise<void> | void; onAddPerson?: () => void; onRemoveMember?: (memberId: string, memberName: string) => Promise<void> | void; currentUser: User; sideNoteByMessageId?: Record<string, ID>; members: MemberWithRole[]; friendIds: string[]; highlightedMessageId?: ID | null; onClearHighlightedMessage?: () => void }) {
   const [text, setText] = useState('')
   const [postTitle, setPostTitle] = useState('')
   const [undoInfo, setUndoInfo] = useState<{ postId: any; messageId: any } | null>(null)
@@ -23,7 +23,6 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [showMembersMenu, setShowMembersMenu] = useState(false)
   const [membersMenuMessage, setMembersMenuMessage] = useState<string | null>(null)
-  const [closingSideNoteIds, setClosingSideNoteIds] = useState<ID[]>([])
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null)
   const [replyTitle, setReplyTitle] = useState('')
   const [replyBody, setReplyBody] = useState('')
@@ -249,18 +248,9 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
     scrollToLatest('smooth')
   }
 
-  const unresolvedSideNotes = (sideNotes || []).filter(note => !(note.isResolved ?? note.resolved))
   const currentMember = members.find(member => String(member.id) === String(currentUser.id))
   const canAddPeople = currentMember?.groupRole === 'owner' || currentMember?.groupRole === 'admin'
   const canRemovePeople = canAddPeople
-
-  const resolveFromChat = (noteId: ID) => {
-    setClosingSideNoteIds(prev => prev.includes(noteId) ? prev : [...prev, noteId])
-    window.setTimeout(() => {
-      Promise.resolve(onResolveSideNote(noteId)).catch(() => undefined)
-      setClosingSideNoteIds(prev => prev.filter(id => id !== noteId))
-    }, 220)
-  }
 
   const beginReply = (message: ChatMessage) => {
     setReplyTarget(message)
@@ -390,6 +380,7 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
         {messages.map(m => {
           const isCurrentUser = m.author === currentUser.name
           const highlighted = highlightedMessageId !== null && highlightedMessageId !== undefined && String(highlightedMessageId) === String(m.id)
+          const linkedSideNoteId = sideNoteByMessageId ? sideNoteByMessageId[String(m.id)] : undefined
           return (
             <div
               key={m.id}
@@ -425,6 +416,15 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
                   </div>
                 )}
                 <div className={`mt-2 text-xs text-slate-400 flex gap-3 ${isCurrentUser ? 'justify-end' : ''}`}>
+                  {linkedSideNoteId && (
+                    <button
+                      onClick={() => onOpenSideNote(linkedSideNoteId)}
+                      className="inline-flex items-center gap-1 rounded-full bg-indigo-500/10 px-2 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/20"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-indigo-300" />
+                      SideNote active
+                    </button>
+                  )}
                   <button onClick={() => beginReply(m)} className="hover:underline">Reply</button>
                   {isCurrentUser && onUnsendMessage && (
                     <button onClick={() => setPendingUnsend({ id: m.id, feedPostId: m.feedPostId })} className="hover:underline text-red-300">Unsend</button>
@@ -434,37 +434,6 @@ export default function ChatView({ messages, onSend, onReplyToMessage, onOpenSid
             </div>
           )
         })}
-
-          {unresolvedSideNotes.length > 0 && (
-            <div className="rounded-lg border border-slate-800 bg-[#07101a] p-3">
-              <div className="mb-2 flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-slate-200">Open SideNotes in Chat</h3>
-                <span className="text-xs text-slate-500">{unresolvedSideNotes.length} open</span>
-              </div>
-              <div className="space-y-2">
-                {unresolvedSideNotes.map(note => {
-                  const closing = closingSideNoteIds.includes(note.id)
-                  return (
-                    <div
-                      key={note.id}
-                      className={`flex items-center justify-between rounded-lg border border-slate-800 bg-[#0d1724] px-3 py-2 transition-all duration-200 ${closing ? 'opacity-0 scale-[0.98]' : 'opacity-100 scale-100'}`}
-                    >
-                      <button onClick={() => onOpenSideNote(note.id)} className="min-w-0 text-left">
-                        <div className="truncate text-sm font-medium text-slate-100">{note.title}</div>
-                        <div className="truncate text-xs text-slate-500">{note.createdBy}</div>
-                      </button>
-                      <button
-                        onClick={() => resolveFromChat(note.id)}
-                        className="min-h-[44px] rounded bg-emerald-700 px-3 py-1 text-xs text-white hover:bg-emerald-600"
-                      >
-                        Resolve
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          )}
         </div>
       </div>
 

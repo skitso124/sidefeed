@@ -394,6 +394,23 @@ function AppContent() {
 
   const groupSideNotes = useMemo(() => currentGroup ? sideNotes.filter(n => n.groupId === currentGroup.id) : [], [sideNotes, currentGroup])
 
+  const unresolvedGroupSideNotes = useMemo(
+    () => groupSideNotes.filter(note => !(note.isResolved ?? note.resolved)),
+    [groupSideNotes]
+  )
+
+  const unresolvedSideNoteByMessageId = useMemo(() => {
+    const map: Record<string, ID> = {}
+    unresolvedGroupSideNotes.forEach(note => {
+      if (!note.sourceMessageId) return
+      const messageKey = String(note.sourceMessageId)
+      if (!map[messageKey]) {
+        map[messageKey] = note.id
+      }
+    })
+    return map
+  }, [unresolvedGroupSideNotes])
+
   useEffect(() => {
     if (!currentGroup) return
     if (active !== 'chat') return
@@ -912,7 +929,7 @@ function AppContent() {
                 className={`min-h-[44px] rounded-xl px-4 py-2 text-sm font-medium transition inline-flex items-center gap-2 ${active === item.key ? 'bg-indigo-500 text-white shadow-lg shadow-indigo-900/30' : 'bg-[#0d1724] text-slate-300 hover:bg-[#132031] hover:text-white'}`}
               >
                 <span>{item.label}</span>
-                <UnreadBadge count={item.key === 'chat' ? totals.chat : item.key === 'feed' ? totals.sidefeed : totals.sidenote} />
+                <UnreadBadge count={item.key === 'chat' ? totals.chat : item.key === 'feed' ? totals.sidefeed : unresolvedGroupSideNotes.length} />
               </button>
             ))}
           </div>
@@ -1021,13 +1038,12 @@ function AppContent() {
         {active === 'chat' && (
           <ChatView
             messages={groupMessages}
-            sideNotes={groupSideNotes}
+            sideNoteByMessageId={unresolvedSideNoteByMessageId}
             members={currentMembers}
             friendIds={friendIds}
             onSend={sendMessageHandler}
             onReplyToMessage={createSideNoteHandler}
             onOpenSideNote={openSideNote}
-            onResolveSideNote={toggleResolve}
             onOpenMedia={(m, kind, id, caption) => openMediaViewer(m, kind, id, caption)}
             onUndoPublish={undoPublish}
             onUnsendMessage={unsendMessage}
